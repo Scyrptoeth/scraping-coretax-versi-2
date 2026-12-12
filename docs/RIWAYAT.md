@@ -1,5 +1,17 @@
 # Riwayat Scraping Coretax Versi 2
 
+## 12 Desember 2026 WIB · Prarilis 0.18.37 dengan Clarity
+
+**Perubahan.** Penarik desktop menggunakan satu desain, Clarity. Warna utama mengikuti biru tua, biru, dan kuning pada logo DJP. Tahap Penugasan, Cakupan data, Cara menarik, dan Konfirmasi menggunakan fungsi penarik yang sudah ada. Hasil dan log memiliki halaman terpisah. Halaman unduh menampilkan tangkapan layar ekstensi dengan formulir kosong.
+
+**Uji lokal.** Dari salinan bersih berkas rilis, `node --test tests/*.test.mjs` mencatat 484 lulus, 14 dilewati, dan 0 gagal. Lima uji browser lulus untuk pemasangan ZIP, penarik dan pemutar, pembacaan langsung, bukti potong terbitan, serta pemulihan ZIP. Data penarikan dalam uji ini bersifat sintetis. Tampilan desktop dan petunjuk pembaruan pada situs produksi diperiksa di Aside. Ringkasan uji ada di `.local/clarity-release/staged.log` pada perangkat pengembangan.
+
+**Publikasi.** [Commit c29b7a3](https://github.com/Scyrptoeth/scraping-coretax-versi-2/commit/c29b7a39caf15f784f5e6b080d48006faf35e4bd) di `main` menghasilkan [prarilis v0.18.37](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.37) melalui [GitHub Actions](https://github.com/Scyrptoeth/scraping-coretax-versi-2/actions/runs/48977953790). [GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/) dan [Vercel](https://scraping-coretax-versi-2.vercel.app/) menyajikan 31 berkas yang cocok dengan salinan publikasi, termasuk 23 ZIP sebelumnya. Vercel menandai deployment `dpl_9nAKraqEyDGXgjYP2Zu2PE7fkSUC` sebagai Ready. ZIP dari ketiga tujuan memiliki SHA-256 `e7ea0bcff02a038dd150cd605d81094aaf44e8e58306c2468328e629bf591c5e`. Bukti lokal berada di `.local/clarity-release/` pada `pages-live/report.txt`, `url-live/report.txt`, `github/SHA256SUMS.txt`, dan `vercel-after.log`.
+
+**Pelajaran.** Salinan lokal 0.18.18 berbeda dari ZIP yang pernah terbit. Rilis ini memakai salinan asli GitHub yang cocok dengan sidik jari aset rilis. Untuk rilis berikutnya, pilih ZIP lama berdasarkan daftar rilis publik dan periksa setiap SHA-256 sebelum publikasi.
+
+**Tindak lanjut.** Pemasangan kerja dan antrean lama tetap utuh. Sebelum menggunakan versi ini untuk penarikan kantor, pastikan pekerjaan aktif sudah tersimpan. Setelah pembaruan di folder yang sama diotorisasi, periksa versi di Panduan, jumlah hasil dan antrean, serta satu penarikan dengan penugasan yang sah. Cocokkan periode, jumlah baris dan catatan sumber dengan Coretax. Uji ini diperlukan untuk menilai hasil pada sesi kantor yang sebenarnya.
+
 ## 11 Desember 2026 WIB · 0.18.36 menjadi ekstensi utama di Aside
 
 Paket lokal `scraping-coretax-v2-0.18.36.zip` menggantikan 0.18.35 di pemasangan utama yang sama. Setelah uji BT-02 lulus, salinan uji 0.18.35 dilepas. Aside menampilkan satu pemasangan Scraping Coretax yang aktif dan tersemat, dengan dua hasil dan dua antrean tetap tersedia. Hasil salinan uji disimpan kembali sebagai ZIP dan seluruh isi arsipnya cocok dengan ZIP tarikan awal. Verifikasi pemasangan ini berlaku untuk Aside. Perubahan 0.18.36 masih berada di ruang kerja lokal di atas commit `b539f51` (0.18.18). [Bukti dan batas pengujian](KESETARAAN.md#uji-pemasangan-01836-di-aside--11-desember-2026-wib)

@@ -7,6 +7,7 @@
 | Penarik data | Di Aside, empat tahap memisahkan penugasan, cakupan, cara menarik, dan konfirmasi. Pengujian tampilan memakai layar desktop. Warna biru dan kuning mengikuti logo DJP. |
 | Paket instalasi | Chrome for Testing memuat ZIP dalam profil terpisah. Proses latar ekstensi aktif, aset lokal termuat, dan pencarian katalog peraturan serta KLU berhasil. |
 | Data sintetis | Uji penarikan langsung mencakup 20 sumber dan enam jenis SPT. Uji terpisah mencakup bukti potong terbitan, penolakan saat identitas berbeda, hasil sebagian, enkripsi, log, pemulihan antrean dari ZIP, dan pembukaan hasil di Analisis. |
+| Distribusi | [GitHub Releases](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.37), [GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/), dan [Vercel](https://scraping-coretax-versi-2.vercel.app/) menyediakan ZIP 0.18.37 yang identik. Tiap situs melayani 31 berkas yang diperiksa dengan HTTP 200. SHA-256 dan lokasi bukti dicatat di [riwayat rilis](RIWAYAT.md). |
 | Batas bukti | Uji ini belum mencakup penarikan baru dengan akun kantor, perbandingan baru dengan VERITAX, atau penggantian ekstensi kerja. Hasil uji versi sebelumnya tetap dicatat di bawah. |
 
 ## Uji pemasangan 0.18.36 di Aside · 11 Desember 2026 WIB
