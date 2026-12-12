@@ -158,7 +158,7 @@ try{
     assert.deepEqual(await gap.locator('li').allTextContents(),['Rekening bank','Klasifikasi lapangan usaha','Nomor identitas lain']);
     const [mixedViewer]=await Promise.all([ctx.waitForEvent('page'),latest.getByRole('button',{name:'Buka di Analisis',exact:true}).click()]);
     await mixedViewer.getByText('2 berkas diperiksa.',{exact:true}).waitFor();
-    const [qualityArea,uploadArea]=await Promise.all(['Mutu data · paket aktif','Buka paket Coretax'].map(name=>
+    const [qualityArea,uploadArea]=await Promise.all(['Mutu data · paket aktif','Tambah paket'].map(name=>
       mixedViewer.getByRole('heading',{name,exact:true}).boundingBox()));
     assert.ok(qualityArea.y<uploadArea.y);
     const viewerGap=mixedViewer.locator('details').filter({hasText:'3 dari 4 sumber tanpa berkas'});

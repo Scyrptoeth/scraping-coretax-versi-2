@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Unduh ZIP Scraping Coretax Versi 2 dan ikuti panduan pemasangan prarilis untuk Chrome.">
+  <meta name="description" content="Unduh ekstensi Scraping Coretax Versi 2 untuk desktop. Gunakan Clarity untuk menarik data dan Insight untuk menganalisisnya secara luring.">
   <title>Scraping Coretax Versi 2 · Unduh ekstensi</title>
   <link rel="icon" href="brand.svg">
   <link rel="stylesheet" href="site.css">
@@ -14,20 +14,26 @@
     <section class="hero">
       <div><p class="version"><span></span> Prarilis {{EXTENSION_VERSION}} · Chrome desktop</p>
         <h1>Scraping Coretax <em>Versi 2</em></h1>
-        <p class="lead">Tarik data satu wajib pajak dari Coretax, lalu buka hasilnya di perangkat Anda untuk menelaah profil, SPT, dan buku besar.</p>
+        <p class="lead">Tarik data satu wajib pajak dengan Clarity. Buka hasilnya di Insight untuk menelaah profil, SPT, dan buku besar secara luring di komputer Anda.</p>
         <div class="download"><a class="primary" href="download/scraping-coretax-v2-{{EXTENSION_VERSION}}.zip" download>Unduh ekstensi <span aria-hidden="true">↓</span></a><a class="under" href="#pasang">Cara memasang</a></div>
         <p class="detail">Chrome 116 atau lebih baru · <a href="download/SHA256SUMS.txt">SHA-256</a></p>
       </div>
-      <figure><a class="frame" href="preview.png" aria-label="Perbesar tampilan penugasan Clarity"><img src="preview.png" alt="Tahap Penugasan dengan kolom NPWP dan identitas penarik" width="1366" height="840"></a><figcaption>Clarity · Tahap 1 dari 4</figcaption></figure>
+      <div class="previews" role="group" aria-label="Pratinjau ekstensi">
+        <input type="radio" name="preview" id="show-insight" checked><label for="show-insight">Analisis Insight</label>
+        <input type="radio" name="preview" id="show-clarity"><label for="show-clarity">Penarik Clarity</label>
+        <figure class="insight"><a class="frame" href="insight.png" aria-label="Perbesar tampilan Insight"><img src="insight.png" alt="Halaman Muat paket di Insight dengan pilihan berkas dan paket latihan" width="2732" height="1600"></a><figcaption>Insight · Buka paket hasil penarikan atau coba data fiktif.</figcaption></figure>
+        <figure class="clarity"><a class="frame" href="preview.png" aria-label="Perbesar tampilan penugasan Clarity"><img src="preview.png" alt="Tahap Penugasan dengan kolom NPWP dan identitas penarik" width="1366" height="840"></a><figcaption>Clarity · Isi penugasan pada tahap pertama penarikan.</figcaption></figure>
+      </div>
     </section>
-    <section id="cakupan"><div class="section-head"><h2>Cakupan prarilis</h2><p>Versi ini bisa dicoba menggunakan berkas fiktif. Penarikan otomatis seluruh modul dan kesetaraan kertas kerja VERITAX masih dalam pengembangan.</p></div>
+    <section id="cakupan"><div class="section-head"><h2>Cakupan prarilis</h2><p>Situs ini menyediakan ZIP ekstensi dan panduan pemasangan. Untuk mencoba analisis tanpa data WP, pasang ekstensi, pilih <strong>Buka Analisis</strong>, lalu <strong>Coba paket latihan</strong>.</p></div>
       <div class="features">
-        <article><h3>Penarik data</h3><p>Masuk ke beranda Coretax, isi penugasan, lalu pilih cakupan dan cara penarikan. Setelah konfirmasi, periksa kelengkapan sumber di Hasil &amp; paket.</p></article>
-        <article><h3>Pemutar paket</h3><p>Buka ZIP secara luring. Periksa identitas dan riwayat pelaporan WP, baca induk atau lampiran SPT, lalu pilih tabel transaksi untuk mencocokkan angka, mencatat hasil telaah, atau mengunduh Excel.</p></article>
-        <article><h3>Katalog offline</h3><p>Cari kode dan nama kegiatan dalam KBLI 2020, KBLI 2025, serta kode khusus KLU Z. Telusuri indeks peraturan atau buka naskah resmi dari tautan sumber.</p></article>
+        <article><h3>Penarikan dengan Clarity</h3><p>Masuk ke beranda Coretax, isi penugasan, lalu pilih cakupan dan cara penarikan. Setelah konfirmasi, periksa kelengkapan sumber di Hasil &amp; paket.</p></article>
+        <article><h3>Analisis dengan Insight</h3><p>Periksa mutu paket dan bandingkan angka per masa jika data induk SPT tersedia. Telusuri sumber angka di dasbor, susun kertas kerja, atau unduh tabel Excel.</p></article>
+        <article><h3>Katalog luring</h3><p>Cari kode dan nama kegiatan dalam KBLI 2020, KBLI 2025, serta kode khusus KLU Z. Telusuri indeks peraturan atau buka naskah resmi dari tautan sumber.</p></article>
       </div>
       <details><summary>Batasan prarilis</summary>
-        <ul><li>Penarikan dari beranda mengikuti menu dan laporan yang tersedia untuk akun Anda. Rekening, sertifikat dan sejumlah formulir atau lampiran masih memerlukan pembuktian pada Coretax kantor.</li>
+        <ul><li>Penarikan otomatis seluruh modul dan kesetaraan kertas kerja dengan VERITAX masih dalam pengembangan.</li>
+        <li>Penarikan dari beranda mengikuti menu dan laporan yang tersedia untuk akun Anda. Rekening, sertifikat dan sejumlah formulir atau lampiran masih memerlukan pembuktian pada Coretax kantor.</li>
         <li>Simulator SKPKB memerlukan dasar penghitungan yang sudah diperiksa. Pengisian otomatis dari seluruh kertas kerja, analisis sektoral, dan tata letak resmi setiap formulir masih belum lengkap.</li>
         <li>Katalog memakai klasifikasi dan metadata publik. Profil pemeriksaan khusus dan seluruh korpus peraturan VERITAX belum tercakup.</li>
         <li>Ketersediaan data bergantung pada hak akses akun dan masa pajak yang dipilih. Cocokkan hasil dengan sumber sebelum menggunakannya.</li></ul>
@@ -38,7 +44,7 @@
       <li><h3>Buka halaman ekstensi</h3><p>Ketik <code>chrome://extensions</code> pada bilah alamat Chrome, lalu aktifkan <strong>Mode developer</strong>.</p></li>
       <li><h3>Muat ekstensi</h3><p>Klik <strong>Muat yang belum dipaketkan</strong> atau <strong>Load unpacked</strong>, lalu pilih folder hasil ekstraksi.</p></li>
       <li><h3>Buka ruang kerja</h3><p>Klik ikon Scraping Coretax Versi 2 di menu ekstensi. Isi penugasan atau pilih Buka Analisis untuk membaca paket yang sudah Anda miliki.</p></li></ol>
-      <details><summary>Memperbarui versi yang sudah terpasang</summary><p>Selesaikan tarikan aktif dan simpan berkas kerja yang sedang terbuka. Ekstrak versi baru ke folder ekstensi yang sama sehingga <code>manifest.json</code> berada di lokasi semula. Buka <code>chrome://extensions</code>, klik <strong>Muat ulang</strong> pada kartu Scraping Coretax Versi 2, lalu buka kembali penarik dan periksa nomor versinya.</p></details>
+      <details><summary>Memperbarui versi yang sudah terpasang</summary><p>Selesaikan penarikan aktif, lalu unduh paket dan berkas kerja yang ingin disimpan. Catat jumlah hasil dan antrean. Ekstrak versi baru ke folder ekstensi yang sama agar <code>manifest.json</code> tetap di lokasi semula. Buka <code>chrome://extensions</code> dan klik <strong>Muat ulang</strong> pada kartu Scraping Coretax Versi 2. Periksa nomor versi, lalu buka kembali ekstensi dan cocokkan jumlah hasil serta antrean.</p></details>
     </section>
   </main>
   <footer><span>Scraping Coretax Versi 2</span><a href="#utama">Kembali ke atas ↑</a></footer>

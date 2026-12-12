@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {dashboardMetrics} from '../extension/analisis/dashboard-metrics.js';
+import {monthlySeries} from '../extension/analisis/design.js';
 import {indexPackage} from '../extension/analisis/model.js';
 
 const entry=(path,body,complete=true)=>({path,cap:{lengkap:complete},pages:[{IsSuccessful:true,Payload:body}]});
@@ -12,6 +13,26 @@ const annual=(revision,sales,tax)=>entry('spt/BADAN/2025/p'+revision+'_demo/indu
   L1cFormData:{L1cTreeData:[{Data:{AccountCode:'4020',Amount:sales}}]},
   MainFormData:{IncomeTaxInAYear:tax}
 });
+test('Insight keeps the latest monthly figures, a measured zero and gaps distinct across years',()=>{
+  const pkg=indexPackage({manifest:{},entries:[
+    vat('2025-03','00',900,0),vat('2025-03','01',0,0),vat('2025-01','00',15,0),
+    vat('2024-12','00',730,0),vat('2025-02','00',null,null),
+    entry('spt/PPH2126/2025-04/p00_demo/induk.json',{Form1A:{GrossIncome:120},A21IncomeTaxWithheld:0}),
+    entry('spt/UNIFIKASI/2025-12/p00_demo/induk.json',{TotalIncomeTaxPaid:30})
+  ]});
+  const chart=Object.fromEntries(monthlySeries(pkg,'2025').map(({title,values})=>[title,values]));
+  const points=values=>Array.from({length:12},(_,index)=>values[index+1]);
+  assert.deepEqual(chart,{
+    'Penyerahan PPN':points({1:15,2:null,3:0}),
+    'Bruto PPh 21/26':points({4:120}),
+    'PPh 21 dipotong':points({4:0}),
+    'PPh Unifikasi disetor':points({12:30})
+  });
+  assert.deepEqual(monthlySeries(pkg,'2024'),[{title:'Penyerahan PPN',values:points({12:730})}]);
+  assert.deepEqual(monthlySeries(pkg,'2026'),[]);
+  assert.deepEqual(monthlySeries(pkg,''),[]);
+});
+
 test('corporate and VAT cards take latest filings, keep zero and link the contributing main forms',()=>{
   const a=annual('01',1000,0),jan=vat('2025-01','01',260,30),feb=vat('2025-02','00',300,-20);
   const m=result([annual('00',800,70),a,vat('2025-01','00',200,50),jan,feb,vat('2024-12','00',2000,500)]);
@@ -34,7 +55,10 @@ test('listed returns reveal missing latest forms and prevent older values from b
     {ReturnSheetTypeCode:'VAT_VATR',TaxPeriodCode:'02022025',ReturnSheetModel:'Normal',RecordId:'demo'},
     {ReturnSheetTypeCode:'ICT_RCITR',TaxPeriodCode:'01122025',ReturnSheetModel:'Amendment 1',RecordId:'company-later'}
   ]});
-  const m=result([directory,vat('2025-01','00',600,10),vat('2025-02','00',350,-20),annual('00',1000,50)]);
+  const entries=[directory,vat('2025-01','00',600,10),vat('2025-02','00',350,-20),annual('00',1000,50)];
+  const m=result(entries);
+  const [series]=monthlySeries(indexPackage({manifest:{},entries}),'2025');
+  assert.deepEqual(series.values.slice(0,2),[undefined,350]);
   assert.equal(m.sales.value,null);assert.equal(m.tax.value,null);
   assert.equal(m.supplies.value,null);assert.equal(m.supplies.observedValue,350);
   assert.equal(m.vatDue.observedValue,0);assert.match(m.vatDue.detail,/1 dari 2/);

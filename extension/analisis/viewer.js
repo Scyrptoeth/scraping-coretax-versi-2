@@ -17,6 +17,7 @@ import {readPref,resetAppearance,setPref} from './preferences.js';
 import {renderHelp} from './help.js';
 import {helpTopics,helpTitles} from './help-topics.js';
 import {renderAppportal} from './appportal-ui.js';
+import {init as initInsight,decorate as renderInsight} from './design.js';
 
 const tabs=[['muat','Muat paket'],['ringkas','Dasbor'],['probis','Probis'],['profil','Profil WP'],['spt','SPT'],['kerja','Kertas Kerja'],['peraturan','Peraturan'],['tabel','Data mentah'],['bantuan','Bantuan']];
 const needsPackage=new Set(['ringkas','profil','spt','kerja','tabel','impor']);
@@ -61,7 +62,7 @@ function route(){
 window.addEventListener('hashchange',()=>{openFormHash='';if($('dialog').open)$('dialog').close();render();});
 function preferences(){
   const toolbar=box('toolbar');
-  for(const [key,name,values] of [['density','Ukuran',['Otomatis','Nyaman','Rapat']],['theme','Tema',['Terang','Grafit Zamrud','Kaca hijau','Ikuti sistem']]]){
+  for(const [key,name,values] of [['density','Ukuran',['Otomatis','Nyaman','Rapat']],['theme','Tema',['Terang',['Grafit Zamrud','Biru malam'],['Kaca hijau','Biru muda'],'Ikuti sistem']]]){
     toolbar.append(select(values,readPref(key)||values[0],v=>{setPref(key,v);applyTheme();},name));
   }
   const high=el('input');high.type='checkbox';high.checked=readPref('contrast')==='1';high.onchange=()=>{setPref('contrast',high.checked?'1':'0');applyTheme();};
@@ -252,9 +253,9 @@ function render(){
       tab.title=n+' baris pada daftar SPT dilaporkan, termasuk pembetulan dan semua tahun.';
       tab.setAttribute('aria-description',tab.title);
     }
+    tab.dataset.key=key;
     if(!state.pkg&&needsPackage.has(key)){tab.disabled=true;tab.title='Muat paket WP untuk membuka tab ini.';}nav.append(tab);
   }
-  nav.append(button('Cari  Ctrl K',search,'tools'),button('Tampilan',preferences,''));
   const title=tabs.find(t=>t[0]===state.tab)[1];
   const titles=sections[state.tab];
   const sectionLabel=formLink?'Formulir':titles&&Object.hasOwn(titles,state.section)?titles[state.section]:'';
@@ -295,7 +296,9 @@ function render(){
     requests:state.pkg?.report.valid && state.year?()=>probisRequests(state):null,openPrograms:()=>go('bantuan','program')});
   else renderHelp(root,state,{focusTopic:previousTab!=='bantuan'||previousSection!==state.section,
     loadExample:async file=>{if(await addPackages([file]))go('muat');}});
+  renderInsight(state);
 }
+initInsight(search,preferences);
 render();
 const handoff=new URLSearchParams(location.search).get('paket');
 if(handoff){

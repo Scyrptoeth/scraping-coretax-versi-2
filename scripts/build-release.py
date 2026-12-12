@@ -25,7 +25,8 @@ downloads.mkdir(exist_ok=True)
 archive = downloads / f"scraping-coretax-v2-{version}.zip"
 allowed = {".html", ".js", ".mjs", ".css", ".json", ".png", ".woff2", ".txt"}
 ui_assets = {"dm-sans.ttf", "brand.svg", "clarity.svg", "dm-sans-OFL.txt", "lucide-LICENSE.txt", "app-clarity.js", "app-icons.js"}
-required = {*ui_assets, "manifest.json", "background.js", "app.html", "analisis/index.html", *manifest["icons"].values()}
+required = {*ui_assets, "manifest.json", "background.js", "app.html", "analisis/index.html",
+            "analisis/design.js", "analisis/design.css", *manifest["icons"].values()}
 with zipfile.ZipFile(archive, "w") as out:
     for file in sorted(EXTENSION.rglob("*")):
         if not file.is_file() or file.name.startswith("."):

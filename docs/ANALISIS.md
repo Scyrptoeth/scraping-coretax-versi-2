@@ -1,5 +1,9 @@
 # Pemutar paket dan kertas kerja
 
+**Insight** adalah halaman Analisis di ekstensi desktop Scraping Coretax Versi 2. Klik **Buka Analisis** pada penarik Clarity untuk membuka halaman ini. Untuk mencoba tanpa berkas WP, pilih **Coba paket latihan**. Pilihan **Peran**, **WP aktif**, **Cari cepat**, dan **Tampilan** berada di bagian atas.
+
+Setelah memeriksa **Mutu data**, pilih **Buka dasbor** dan tahun pajak. Di **Ringkasan**, bagian **Perbandingan per masa** muncul bila ada angka bulanan yang terbaca dari induk SPT versi terakhir. Pilih indikator dan bulan untuk membaca nilainya. Angka 0 berarti sumber mencatat nol. Tanda pisah berarti angkanya tidak tersedia. Periksa sumber dan pembetulan sebelum menarik kesimpulan.
+
 Pilih **Buka di Analisis** sesudah penarikan atau buka beberapa paket ZIP lokal dari tab **Muat paket**. Pilih **WP aktif**, periksa periode dan hasil pemeriksaan integritas, lalu pilih tahun pada bagian yang akan digunakan. Paket dibaca di memori tab. Unduh berkas kerja untuk membuka kembali isian kertas kerja bersama paket yang sama. [Format dan pemeriksaan integritas](FORMAT.md)
 
 Di **Bantuan**, cari topik dari daftar sebelah kiri atau melalui **Cari cepat**. Untuk mencoba pemutar tanpa data WP, buka **Paket latihan fiktif**, lalu buka atau unduh contoh yang dipilih. Panduan tiap topik menaut ke menu yang terkait. Jika angka atau berkas belum terlihat, buka **Masalah umum** untuk langkah pemeriksaan.

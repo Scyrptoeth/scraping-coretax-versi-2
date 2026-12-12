@@ -388,6 +388,11 @@ export function renderProfile(target,state) {
     })))):null;
     const summary=active.cards && box('grid',...active.cards.map(([name,value])=>box('kpi',el('small',name),
       el('b',value==null || value===''?'—':typeof value==='number'?value.toLocaleString('id-ID'):value))));
+    if(summary && active.id==='utama'){
+      summary.classList.add('profile-stats');
+      const flags=active.cards.findIndex(([name])=>name==='Penanda aktif');
+      if(flags>=0)summary.children[flags].classList.add('profile-flags');
+    }
     const options={wp,filename:'RAHASIA-Profil-'+active.id,empty:'Belum ada baris yang dapat ditampilkan dari sumber dalam paket ini.',
       hiddenColumns:['Versi data'],displayHeading:key=>key==='Jenis (kode)'?'Jenis identitas':undefined,
       displayCell:(key,value)=>{
