@@ -1,5 +1,17 @@
 # Riwayat Scraping Coretax Versi 2
 
+## 12 Desember 2026 WIB · Prarilis 0.18.38 dengan Insight
+
+**Perubahan.** Dari penarik Clarity, tombol **Buka Analisis** membuka Insight. Halaman Analisis desktop memakai biru tua, biru, emas, dan kuning dari logo DJP. Peran, WP aktif, pencarian, dan pengaturan tampilan berada di bagian atas. Grafik **Perbandingan per masa** memakai induk SPT versi terakhir yang tersedia untuk tahun terpilih. Bila versi terakhir tercatat tetapi induknya belum terbaca, grafik menandai data yang hilang dan tidak mengambil angka dari versi lama. Angka nol tetap tampil sebagai nol.
+
+**Uji dan pemasangan.** Pada salinan bersih rilis, `node --test tests/*.test.mjs` mencatat 485 uji lulus, 14 dilewati, dan 0 gagal. Ekstensi kerja di Aside diperbarui dari 0.18.36 ke 0.18.38 pada folder yang sama tanpa perubahan izin. Setelah dimuat ulang, versi pada penarik sudah sesuai. Jumlah hasil tersimpan dan pekerjaan yang bisa dilanjutkan tetap sama. Tautan ke Insight, sembilan bagian Analisis, dan pencarian menuju Kertas Kerja berhasil diuji dengan contoh Badan. Bukti lokal ada di `.local/insight-release/` pada `staged-unit.log`, `install.log`, `aside-before.log`, `aside-clarity-link.log`, dan `aside-installed-viewer.log`.
+
+**Publikasi.** [Commit bb21b38](https://github.com/Scyrptoeth/scraping-coretax-versi-2/commit/bb21b3825824ca518d827716ce600a6f9c63b794) menghasilkan [prarilis v0.18.38](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.38) melalui [GitHub Actions](https://github.com/Scyrptoeth/scraping-coretax-versi-2/actions/runs/48981886746). Masing-masing dari 33 berkas di [GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/) dan [Vercel](https://scraping-coretax-versi-2.vercel.app/) cocok dengan salinan publikasi, termasuk 24 ZIP terdahulu. Vercel menandai deployment `dpl_AHKi57bASjvKtLaA9Hixb536G9Cg` sebagai Ready. SHA-256 ZIP 0.18.38 di ketiga tujuan sama, yaitu `e875973fba0ff711e143b022530dc427f107443f45d03a8b2a492d0c93a660f4`. Bukti di folder lokal yang sama mencakup `github/`, `pages-live.log`, `vercel-live.log`, `vercel-after.log`, dan `aside-production.log`.
+
+**Pelajaran.** Nama folder pemasangan di Aside masih memuat nomor versi lama. Saat memperbarui ekstensi, periksa versi di pengelola ekstensi dan penarik setelah memuat ulang. Bandingkan jumlah hasil dan pekerjaan yang bisa dilanjutkan sebelum dan sesudah pembaruan.
+
+**Tindak lanjut.** Sesi ini belum menguji penarikan baru di Coretax kantor atau membandingkan hasil baru dengan VERITAX. Pada penugasan berikutnya yang berizin, gunakan satu paket yang sama untuk memeriksa pembetulan dan masa tanpa data. Cocokkan angka bulanan dengan induk SPT terakhir dan catat selisih dengan VERITAX beserta sumbernya.
+
 ## 12 Desember 2026 WIB · Prarilis 0.18.37 dengan Clarity
 
 **Perubahan.** Penarik desktop menggunakan satu desain, Clarity. Warna utama mengikuti biru tua, biru, dan kuning pada logo DJP. Tahap Penugasan, Cakupan data, Cara menarik, dan Konfirmasi menggunakan fungsi penarik yang sudah ada. Hasil dan log memiliki halaman terpisah. Halaman unduh menampilkan tangkapan layar ekstensi dengan formulir kosong.

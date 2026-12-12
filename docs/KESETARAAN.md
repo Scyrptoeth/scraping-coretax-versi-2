@@ -1,5 +1,15 @@
 # Matriks kesetaraan Scraping Coretax Versi 2 dan VERITAX
 
+## Insight 0.18.38 untuk desktop · 12 Desember 2026 WIB
+
+| Bagian | Bukti dan batas pengujian |
+| --- | --- |
+| Analisis | Di Aside, **Buka Analisis** pada penarik membuka Insight. Dengan contoh Badan, sembilan bagian dapat dibuka, dasbor menampilkan sepuluh indikator, dan **Cari cepat** membuka Kertas Kerja. |
+| Perbandingan per masa | Data sintetis dalam `tests/dashboard-metrics.test.mjs` menguji pemilihan tahun dan pembetulan terakhir, pemisahan nol dari data yang hilang, serta kondisi ketika induk SPT terbaru belum tersedia. |
+| Pemasangan kerja | Setelah pembaruan dari 0.18.36 ke 0.18.38 di lokasi yang sama, Aside dan penarik menampilkan versi baru. Jumlah hasil dan pekerjaan yang bisa dilanjutkan tetap sama. Tidak ada pekerjaan lama yang dijalankan untuk pengujian ini. |
+| Distribusi | ZIP 0.18.38 di [GitHub Releases](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.38), [GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/), dan [Vercel](https://scraping-coretax-versi-2.vercel.app/) identik. Kedua situs menyajikan 33 berkas yang cocok dengan salinan publikasi. Lihat [riwayat rilis](RIWAYAT.md) untuk SHA-256 dan lokasi bukti. |
+| Batas bukti | Hasil ini mencakup tampilan, pemasangan, dan uji lokal. Belum ada penarikan baru dengan akun kantor atau perbandingan baru atas paket yang sama di VERITAX. |
+
 ## Clarity 0.18.37 untuk desktop · 12 Desember 2026 WIB
 
 | Bagian | Bukti dan batas pengujian |
