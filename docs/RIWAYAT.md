@@ -1,5 +1,89 @@
 # Riwayat Scraping Coretax Versi 2
 
+## 11 Desember 2026 WIB · 0.18.36 menjadi ekstensi utama di Aside
+
+Paket lokal `scraping-coretax-v2-0.18.36.zip` menggantikan 0.18.35 di pemasangan utama yang sama. Setelah uji BT-02 lulus, salinan uji 0.18.35 dilepas. Aside menampilkan satu pemasangan Scraping Coretax yang aktif dan tersemat, dengan dua hasil dan dua antrean tetap tersedia. Hasil salinan uji disimpan kembali sebagai ZIP dan seluruh isi arsipnya cocok dengan ZIP tarikan awal. Verifikasi pemasangan ini berlaku untuk Aside. Perubahan 0.18.36 masih berada di ruang kerja lokal di atas commit `b539f51` (0.18.18). [Bukti dan batas pengujian](KESETARAAN.md#uji-pemasangan-01836-di-aside--11-desember-2026-wib)
+
+**Pelajaran.** Memperbarui ekstensi pada pemasangan yang sama mempertahankan hasil dan antrean dalam kasus ini. Sebelum melepas pemasangan terpisah, periksa isi cadangannya. ZIP yang diunduh ulang dapat memiliki sidik jari arsip yang berbeda walaupun isi setiap berkasnya identik.
+
+**Tindakan berikutnya.** Jalankan satu tarikan baru dari 0.18.36 dan bandingkan hasilnya dengan VERITAX Capture 1.78.0 untuk WP, periode, dan cakupan sumber yang sama. Periksa manifest serta isi ZIP, lalu buka paket yang sama di kedua pemutar. Telusuri angka BT-02 ke Daftar uji KKP dan Excel, serta angka pembayaran ke KKA L-8. Pengujian ini melengkapi bukti penarik dan pemutar pada satu versi yang sama. [Pembanding ZIP](../scripts/compare-captures.mjs) · [Pembanding pemutar](../scripts/compare-players.mjs)
+
+## 10 Desember 2026 WIB · Build uji lokal 0.18.36
+
+**Kertas Kerja → KKP → BT-02** membandingkan PPh pada bukti terbitan dengan setoran buku besar per masa pajak dan KAP. BT-01 dan BT-02 memakai pemeriksaan identitas, status, duplikat, dan cakupan bukti terbitan yang sama. Rujukan hasil dapat dimasukkan ke Daftar uji KKP, disimpan dalam berkas kerja dan diekspor ke Excel. [Panduan analisis](ANALISIS.md#rekonsiliasi-bukti-potong-terbitan)
+
+## 10 Desember 2026 WIB · Build uji lokal 0.18.35
+
+**Kertas Kerja → KKP → BT-01** mencocokkan bukti potong terbitan dengan lampiran SPT Masa versi terakhir. Hasil menunjukkan cakupan kedua sumber dan rujukan per baris. Rujukan kelompok pilihan dapat dibawa ke Daftar uji KKP dan dibuka ulang dari berkas kerja. [Panduan analisis](ANALISIS.md#rekonsiliasi-bukti-potong-terbitan)
+
+## 10 Desember 2026 WIB · Build uji lokal 0.18.34
+
+**Mulai tarik** dapat membaca bukti potong yang diterbitkan WP per masa dan jenis. Penarik memeriksa identitas pemotong dan membandingkan seluruh respons pada dua ukuran halaman. Pemutar menyediakan tabel, pencarian, dan ekspor bukti terbitan dengan rujukan ke berkas sumber. [Panduan penarik](SCRAPING.md#mengambil-sumber)
+
+## 10 Desember 2026 WIB · Prarilis lokal 0.18.33
+
+**Mulai tarik** membaca daftar alamat, tempat kegiatan usaha, dan kelima kelompok status registrasi pajak dari sesi beranda. ZIP mencatat jumlah serta cakupan tiap kelompok. Ringkasan Profil WP menghitung jenis pajak yang berstatus terdaftar. [Panduan penarik](SCRAPING.md#mengambil-sumber)
+
+Jika Coretax mengulang rekaman dokumen secara identik, penarik mencocokkan semua rekaman unik dengan ukuran halaman lain. Respons asli tetap tersedia di ZIP. Profil WP dan ekspornya menampilkan tiap rekaman identik sekali. [Uji kesetaraan](KESETARAAN.md#uji-tarikan-utuh-01833)
+
+## 10 Desember 2026 WIB · Prarilis lokal 0.18.32
+
+**Mulai tarik** menjadi tindakan utama untuk membaca sumber dengan sesi beranda Coretax tanpa berpindah halaman. **Tarik lewat halaman Coretax** memakai tampilan sumber dalam tab Coretax yang sama. Tabel umum yang ditambahkan sendiri perlu dicentang jika ingin disertakan dalam paket. [Panduan penarik](SCRAPING.md#mengambil-sumber)
+
+## 10 Desember 2026 WIB · Prarilis lokal 0.18.31
+
+Penarik membatasi waktu tunggu pembacaan daftar, induk, dan lampiran SPT. Setelah putaran pertama, penarik mencoba ulang sekali sumber yang masih tertunda dan memakai kembali bagian yang sudah terbukti lengkap. Jika masih ada yang tertunda, hasil sebagian dan antrean tetap tersedia. Penarik dan pemutar tersedia dalam satu ZIP. [Panduan penarik](SCRAPING.md#mengambil-sumber)
+
+## 22 November 2026 WIB · Prarilis lokal 0.18.30
+
+Satu paket memuat penarik dan pemutar. **Daftar uji KKP** menampung prosedur yang dipilih dari **Bantuan → Program pengujian** untuk WP dan tahun pajak aktif. Status, alasan, dan rujukan bukti ikut tersimpan dalam berkas kerja untuk paket dan tahun yang sama. Pemutar menampilkan perbedaan isian sebelum menggabungkan berkas. [Panduan Daftar uji KKP](ANALISIS.md#daftar-uji-kkp)
+
+## 22 November 2026 WIB · Prarilis lokal 0.18.29
+
+**Bantuan → Program pengujian** memuat 766 prosedur dalam 15 tahap. Sebanyak 346 tambahan melengkapi daftar sebelumnya dan mendukung pemetaan ke 506 kode acuan. Pencarian, saringan tahap, pilihan data Coretax saja, dan ekspor Excel mengikuti daftar aktif. [Perbandingan cakupan](KESETARAAN.md#perbandingan-program-pengujian-di-bantuan)
+
+## 22 November 2026 WIB · Prarilis lokal 0.18.28
+
+Penarik dan pemutar tersedia dalam satu paket. **Bantuan** memuat 22 topik dengan pencarian dan pintasan menu. Empat paket fiktif dapat dibuka atau diunduh tanpa jaringan. **Program pengujian** memuat 420 prosedur dalam 15 tahap dengan saringan dan ekspor. **Regulasi dan tarif bunga** menampilkan rujukan, tarif yang tersedia, dan pratinjau pembaruan lokal. [Panduan pemutar](ANALISIS.md)
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.27
+
+Penarik dan pemutar tersedia dalam satu paket. **Data mentah** menampilkan daftar tabel menurut jenis SPT dan sumber, beserta jumlah baris dan kolom. Tabel lebar dapat digeser ke kanan pada layar laptop. Subtotal memakai semua baris yang cocok dengan pencarian untuk kolom yang dapat dijumlahkan. Pilihan **Versi terakhir per masa** memakai satu versi SPT per masa yang tersedia di paket. [Panduan pemutar](ANALISIS.md)
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.26
+
+Tab **Peraturan** memuat 207 entri unik, termasuk 154 identitas dokumen dari acuan. Judul dan isi pokok membungkus di dalam sel. Tanggal, status, dan tautan sumber dapat dibaca bersama pada layar laptop. Seluruh hasil dapat digulir dalam satu tabel, dibuka rinciannya, atau diekspor sesuai saringan.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.25
+
+Penarik dan pemutar tersedia dalam satu paket. **Kertas Kerja** menampilkan isian CRM, imbauan dan penandatangan di samping pratinjau ND-306. SE-08 menempatkan daftar indeks di samping lembar pengujian. SP2DK dan BAP2DK menampilkan pratinjau, lampiran dan penandatangan di samping formulir konsep. Isian baru dapat dibawa ke sesi lain lewat berkas kerja.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.24
+
+Paket memuat penarik dan pemutar. Penarik dapat memulihkan antrean dari ZIP asli dan menyimpan pilihan penugasan sebelum login. Saat antrean dilanjutkan, penarik memeriksa daftar SPT terbaru, memakai kembali bagian yang cocok dan terbukti lengkap, serta membaca bagian yang masih kurang.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.23
+
+Paket memuat penarik dan pemutar hasil audit. Tabel SPT menampilkan nama lampiran dan keterangan sumber langsung di sel. **Buka** tersedia pada lampiran yang dapat diperiksa. Label rujukan di KKP, KKA, Perbandingan antar-WP, Data mentah dan Impor appportal lebih mudah dibaca. Tabel hasil Uji KLU di Probis bergulir di dalam area tabel pada layar laptop.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.22
+
+Satu paket memuat penarik dan pemutar. Di pemutar laptop, tabel lebar dapat digeser ke kanan di dalam area tabel. Kolom **Sumber** pada SPT menampilkan nama lampiran, dan tombol **Buka** menuju rincian lampiran tersebut. Isian dan pesan di pemutar memakai istilah yang mudah dibaca. Probis memuat 167 profil khusus dengan proses bisnis, modus, uji data, dan saran dokumen.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.21
+
+Paket memuat penarik dan pemutar. Daftar profil di Probis memuat golongan pokok dan rincian KBLI, panduan tematik orang pribadi, serta kode KLU Z. Petugas dapat beralih antara KBLI 2025 dan 2020, mencari sampai kode lima digit, serta membuka pratinjau profil sebelum menetapkan acuan WP. [Panduan katalog](KATALOG.md#dari-probis-ke-daftar-dokumen)
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.20
+
+Satu paket memuat penarik dan pemutar. Di pemutar, Probis menyediakan pemilih profil, daftar isi dan pratinjau ketika KLU pada paket belum tersedia. Petugas dapat menyaring modus, membuka langkah uji dan memilih saran dokumen untuk indeks KKP. Profil pertanian melengkapi alur usaha dengan data pembanding, rujukan aturan dan metadata putusan. Acuan WP tetap mengikuti KLU paket atau pilihan kode yang ditetapkan petugas.
+
+## 21 November 2026 WIB · Prarilis lokal 0.18.19
+
+**Penarik data.** Pratinjau, tarikan, dan lanjutan memakai tab Coretax yang sama. Tabel hasil menampilkan sumber yang belum memiliki berkas dan menyediakan tindakan **Buka di Analisis**.
+
+**Pemutar data.** Muat paket menampilkan mutu dan cakupan paket aktif. Daftar SPT dan formulir tampil berdampingan di laptop. Petugas dapat membuka sumber indikator dari Dasbor dan melihat nilai isian sumber saat menguji KKP. Tombol ekspor KKP tersedia di atas tabel pengujian. [Bukti pengujian dan cakupan](KESETARAAN.md#perbandingan-antarmuka-penarik-dan-pemutar)
+
 ## 19 November 2026 WIB · Prarilis 0.18.0
 
 Pengguna memulai dari beranda Coretax yang sudah login. Ekstensi mencari satu WP, membuka sumber yang dipilih, dan menyusun ZIP untuk diperiksa di Analisis. Berita acara dan catatan penarikan membantu petugas melihat sumber yang masih kurang. [Hasil pengujian dan batas cakupan](KESETARAAN.md#hasil-prarilis-0180)

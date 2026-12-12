@@ -87,7 +87,7 @@ async function verify(encrypted){
     await ui.locator('#start').click();await ui.getByRole('button',{name:'Unduh paket'}).first().click();
     const [download]=await Promise.all([ui.waitForEvent('download'),ui.locator('#package-dialog button[value=ok]').click()]);
     const pkg=await readPackage(await readFile(await download.path()));assert.ok(pkg.report.valid);assert.equal(pkg.manifest.wp.npwp,wp);
-    const entry=pkg.entries.find(e=>e.path==='spt/daftar.json');assert.equal(entry.cap.lengkap,false);
+    const entry=pkg.entries.find(e=>e.path==='spt/daftar.json');assert.equal(entry.cap.lengkap,true);
     assert.deepEqual(entry.pages.flatMap(p=>p.Payload.Data.map(r=>r['ID SPT'])),pages.flat().map(r=>r.at(-1)));
     const handoff=ctx.waitForEvent('page');await ui.getByRole('button',{name:'Buka di Analisis'}).first().click();
     const viewer=await handoff;await viewer.getByText(/1 berkas diperiksa/).first().waitFor();

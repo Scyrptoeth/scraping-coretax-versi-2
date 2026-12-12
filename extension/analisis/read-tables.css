@@ -1,13 +1,29 @@
-.data-rail{align-self:start;max-height:72vh;overflow-y:auto;scrollbar-width:thin}
-.data-rail h3{padding:.65rem .3rem .2rem;margin:0}
-.data-rail button{text-align:left;overflow-wrap:anywhere;min-height:2.15rem}
-.data-rail button small{display:block;font-size:.78rem;font-weight:normal}
+.data-mode h2{margin-bottom:.6rem}
+.data-mode-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.75rem}
+.data-mode-actions>:is(.chips,.toolbar){margin:0}
+.data-split{grid-template-columns:minmax(13rem,19%) minmax(0,1fr)}
+.data-navigation{min-width:0;align-self:start;position:sticky;top:3.5rem;background:var(--paper);border:1px solid var(--border);border-radius:.65rem}
+.data-list-search{padding:.6rem;border-bottom:1px solid var(--border)}
+.data-list-search input{min-width:0;width:100%}
+.data-rail{max-height:66vh;overflow-y:auto;scrollbar-width:thin;overscroll-behavior-y:contain;padding:.3rem}
+.data-rail>*{flex:none}
+.data-rail h3{padding:.58rem .54rem .2rem;margin:0;color:var(--muted);font-size:.78rem}
+.data-rail button{display:grid;justify-items:start;gap:.15rem;text-align:left;white-space:normal;overflow-wrap:break-word;line-height:1.3;border-color:transparent;min-height:2.15rem;padding:.46rem .52rem}
+.data-rail button small{color:var(--muted);font-size:.77rem;font-weight:normal}
+.data-rail button[aria-pressed="true"]{background:var(--pale);border-color:var(--accent);color:var(--text)}
 .data-split>.card{min-width:0;align-self:start}
+.data-split>.card>.data-table-caption{margin-top:-.2rem}
+.data-table-scope{margin:.6rem 0}
+.data-split .table-summary :is(th,td){background:var(--pale);font-variant-numeric:tabular-nums;font-weight:600}
+.data-split .table-summary th{position:static;text-align:left;border-top:2px solid var(--border);font-size:.86rem}
+.data-split .table-summary th span{position:sticky;left:.6rem}
+.table-summary-notes{margin:.45rem 0}
 .data-picker{display:none}
 @media(max-width:760px){
+  .data-navigation{position:static;margin-bottom:.75rem}
   .data-rail{display:none}
-  .data-picker{display:block}
+  .data-picker{display:block;padding:.6rem}
   .data-picker select{max-width:100%;width:100%}
   .data-split{display:block}
 }
-@media print{.data-rail,.data-picker{display:none}}
+@media print{.data-navigation{display:none}.data-split{display:block}}

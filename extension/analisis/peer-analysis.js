@@ -1,6 +1,7 @@
 import {rowsOf} from './model.js';
 import {annualBusinessCodes} from './profile.js';
 import {checkedCompanyEntry} from './kkp-company-annexes.js';
+import {sourceAmount} from './withholding-forms.js';
 
 export function taxpayerId(pkg) {
   const raw=String(pkg.manifest.wp?.npwp??'').replace(/[.\s-]/g,'');
@@ -11,6 +12,46 @@ const plainNumber=value=>{
   if(typeof value==='string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()))value=Number(value);
   return typeof value==='number' && Number.isFinite(value)?value:null;
 };
+
+const balanceRanges={
+  Assets:{total:'AC1700',ranges:[['AC1500','AC1101','AC1499'],['AC1699','AC1501','AC1698']]},
+  LiabilitiesAndEquity:{total:'AC2999',ranges:[['AC2229','AC2102','AC2228'],[null,'AC2301','AC2998']]}
+};
+const assetDeductions=new Set(['AC1131','AC1524','AC1526','AC1528','AC1530','AC1534','AC1601','AC1658']);
+
+function balanceSubtotals(balance,side,field) {
+  const {total,ranges}=balanceRanges[side],control=plainNumber(balance[total]);
+  if(control===null)return new Map();
+  const accounts=Object.entries(balance).filter(([code,value])=>/^AC\d{4}$/.test(code)&&value!=null&&value!=='');
+  const subtotals=new Map();
+  let sum=0;
+  for(const [subtotal,first,last] of ranges){
+    const values=accounts.filter(([code])=>code>=first&&code<=last).map(([code,value])=>{
+      const number=plainNumber(value);
+      return number!==null&&side==='Assets'&&assetDeductions.has(code)?-Math.abs(number):number;
+    });
+    if(values.includes(null))return new Map();
+    const declared=subtotal?plainNumber(balance[subtotal]):null;
+    if(!values.length){
+      if(declared!==null)sum+=declared;
+      continue;
+    }
+    const value=values.reduce((a,b)=>a+b,0);
+    if(declared!==null&&declared!==value)return new Map();
+    sum+=value;
+    if(subtotal)subtotals.set(subtotal,{value,field:field+' · akun tercatat '+first+'–'+last+' · rekonsiliasi '+total});
+  }
+  return sum===control?subtotals:new Map();
+}
+
+function tradeBalance(balance,codes,prefix,control,parse=plainNumber) {
+  const fields=codes.filter(code=>Object.hasOwn(balance,code));
+  const blank=fields.filter(code=>balance[code]==null||balance[code]==='');
+  const amounts=fields.filter(code=>!control||!blank.includes(code)).map(code=>parse(balance[code]));
+  const value=amounts.length&&amounts.every(amount=>amount!==null)?amounts.reduce((a,b)=>a+b,0):null;
+  const note=control&&blank.length?' · '+blank.join(', ')+' kosong pada sumber · rekonsiliasi '+control:'';
+  return {value,field:fields.map(code=>prefix+'.'+code).join(' + ')+note};
+}
 
 function businessCode(pkg,year) {
   const entries=pkg.entries.filter(e=>e.path==='profil/klu.json'||e.cap?.sumber==='klu');
@@ -84,17 +125,29 @@ export function annualRatios(pkg,year) {
     profit.field?profit.field+' − '+tax.field:'');
   const balance=side=>table[variant+side]||{};
   const assets=balance('Assets'),liabilities=balance('LiabilitiesAndEquity');
+  const reconciled=verified&&['L1a','L1b'].includes(variant)?{
+    Assets:balanceSubtotals(assets,'Assets',prefix+'Assets'),
+    LiabilitiesAndEquity:balanceSubtotals(liabilities,'LiabilitiesAndEquity',prefix+'LiabilitiesAndEquity')
+  }:{};
   for(const [key,name,side,code] of [
     ['currentAssets','Aset lancar','Assets','AC1500'],['inventory','Persediaan','Assets','AC1401'],
-    ['assets','Jumlah aset','Assets','AC1700'],['debt','Jumlah liabilitas','LiabilitiesAndEquity','AC2999'],
+    ['fixed','Aset tidak lancar','Assets','AC1699'],['assets','Jumlah aset','Assets','AC1700'],['debt','Jumlah liabilitas','LiabilitiesAndEquity','AC2999'],
     ['currentDebt','Liabilitas jangka pendek','LiabilitiesAndEquity','AC2229']
-  ])assign(key,name,balance(side)[code],variant?prefix+side+'.'+code:'');
+  ]){
+    const declared=plainNumber(balance(side)[code]),derived=declared===null?reconciled[side]?.get(code):null;
+    assign(key,name,derived?.value??declared,derived?.field??(variant?prefix+side+'.'+code:''));
+  }
+  if(verified&&variant==='L1b'&&(assets.AC1401==null||assets.AC1401==='')){
+    const codes=['AC1402','AC1403','AC1404'],amounts=codes.map(code=>plainNumber(assets[code]));
+    if(amounts.every(amount=>amount!==null))
+      assign('inventory','Persediaan',amounts.reduce((a,b)=>a+b,0),codes.map(code=>prefix+'Assets.'+code).join(' + '));
+  }
   const equityCode=plainNumber(liabilities.AC3299)===null?'AC3229':'AC3299';
   assign('equity','Ekuitas',liabilities[equityCode],variant?prefix+'LiabilitiesAndEquity.'+equityCode:'');
-  const receivableCodes=['AC1122','AC1123'].filter(k=>Object.hasOwn(assets,k));
-  const amounts=receivableCodes.map(k=>plainNumber(assets[k]));
-  assign('receivables','Piutang usaha pada akun yang tersedia',amounts.length && amounts.every(v=>v!==null)?amounts.reduce((a,b)=>a+b,0):null,
-    receivableCodes.map(k=>prefix+'Assets.'+k).join(' + '));
+  const receivables=tradeBalance(assets,['AC1122','AC1123'],prefix+'Assets',reconciled.Assets?.has('AC1500')?'AC1700':'');
+  const payables=tradeBalance(liabilities,['AC2102','AC2103'],prefix+'LiabilitiesAndEquity',reconciled.LiabilitiesAndEquity?.has('AC2229')?'AC2999':'',sourceAmount);
+  assign('receivables','Piutang usaha pada akun yang tersedia',receivables.value,receivables.field);
+  assign('payables','Utang usaha pada akun yang tersedia',payables.value,payables.field);
   const ratios={};
   for(const [key,,unit,n,d] of measures){
     const a=values[n].value,b=values[d].value,scale=unit==='hari'?365:unit==='%'?100:1;

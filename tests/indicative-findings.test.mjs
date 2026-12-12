@@ -3,9 +3,11 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
 import {readPackage} from '../extension/archive/package.js';
+import {assessmentOutput} from '../extension/analisis/assessment-simulation.js';
 import {buildIndex} from '../extension/analisis/kkp-index.js';
 import {indexPackage} from '../extension/analisis/model.js';
 import {indicativeFindings} from '../extension/analisis/indicative-findings.js';
+import {useRateUpdate} from '../extension/analisis/rate-updates.js';
 
 const year='2025',owner='0000000000000007';
 const work={simulation:{end:'2026-11-18'},indicationLoanRate:{percent:8,source:'Asumsi contoh simulasi 8%'}};
@@ -168,4 +170,23 @@ test('fictitious Studio controls reproduce six bases, six principals, four dated
   const baseline=table(earlier,'Pembanding ketetapan dari nilai awal')[0];
   assert.deepEqual(baseline.slice(1,4),[554009240,107865599,661874839]);
   assert.ok(baseline[6]&&baseline[7]);assert.equal(earlier.totals[0].value,r.totals[0].value);
+
+  const revised={...work,simulation:{end:'2026-02-01'},rows:[]};
+  const trace=/2026-01.*1,25% per bulan.*UJI-BADAN-01 · Tarif uji Badan · 2025-12-15/;
+  try{
+    useRateUpdate({format:'SEDOTAX-REGULASI',versi:'1',tanggal:'2025-12-15',sumber:'Tarif uji Badan',
+      tarif:{'2026-01':{kmk:'UJI-BADAN-01',p13_2:1.25},'2026-02':{kmk:'UJI-BADAN-02',p13_2:2.75}}});
+    const scenario=table(indicativeFindings(pkg,year,revised,index),'Pembanding ketetapan dari nilai awal')[0];
+    assert.deepEqual(scenario.slice(1,6),[554009240,13850231,567859471,'2025-12',2]);
+    assert.match(scenario[6],trace);
+    const comparison=assessmentOutput(pkg,year,revised,index).comparison;
+    const interest=comparison.find(row=>row.Komponen.startsWith('Bunga · skenario'));
+    assert.equal(interest['Angka dalam satuan sumber'],13850231);
+    assert.match(interest.Rujukan,trace);
+    const pending=assessmentOutput(pkg,year,{...revised,simulation:{end:''}},index).comparison
+      .find(row=>row.Komponen.startsWith('Bunga · skenario'));
+    assert.equal(pending['Angka dalam satuan sumber'],null);
+    assert.match(pending.Rujukan,/Isi tanggal rencana ketetapan/);
+    assert.doesNotMatch(pending.Rujukan,/UJI-BADAN-01/);
+  }finally{useRateUpdate(null);}
 });

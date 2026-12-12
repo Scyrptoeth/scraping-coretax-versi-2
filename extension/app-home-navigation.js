@@ -3,6 +3,7 @@ import {normalizeId,visibleTables} from './app-data.js';
 const origin = 'https://coretax.intranet.pajak.go.id';
 const homePath = /^\/home\/id-ID\/?$/;
 const searchPath = '/returnsheets/id-ID/taxpayer-search';
+export const taxpayerSearchUrl = origin + searchPath;
 const listPath = /^\/returnsheets\/id-ID\/submitted-returnsheets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/?$/i;
 
 function localPath(url) {
@@ -11,6 +12,44 @@ function localPath(url) {
     if (parsed.origin === origin && !parsed.username && !parsed.password) return parsed.pathname;
   } catch {}
   return '';
+}
+
+export async function reloadCoretaxDocument(ext,tabId,url,checkpoint){
+  const frame=async()=>{
+    try{
+      const [result]=await ext.scripting.executeScript({target:{tabId},func:()=>location.href,injectImmediately:true});
+      return result?.result===url?result.documentId:null;
+    }catch{return null;}
+  };
+  const before=await frame();
+  if(!before)throw Error('Halaman Coretax berubah sebelum dapat dimuat ulang.');
+  await ext.tabs.reload(tabId);
+  const deadline=Date.now()+15000;
+  do{
+    await checkpoint();
+    const current=await frame();
+    if(current&&current!==before)return;
+    await new Promise(resolve=>setTimeout(resolve,160));
+  }while(Date.now()<deadline);
+  throw Error('Halaman Coretax belum dapat dimuat ulang.');
+}
+
+export async function waitForSubmitted(ext,tabId,url,wp,checkpoint){
+  if(!listPath.test(localPath(url)))throw Error('Alamat daftar SPT belum dapat dipastikan.');
+  const deadline=Date.now()+25000;
+  do{
+    await checkpoint();
+    const tab=await ext.tabs.get(tabId);
+    if(tab.url===url){
+      try{
+        const [frame]=await ext.scripting.executeScript({target:{tabId},func:visibleTables,
+          args:[{discoverSubmitted:true,wp,url}],injectImmediately:true});
+        if(frame?.result?.match)return {tabId,url};
+      }catch(error){if(!/frame.*(?:removed|navigat)|document.*(?:unloaded|navigat)|cannot access|no frame with id/i.test(error.message))throw error;}
+    }
+    await new Promise(resolve=>setTimeout(resolve,160));
+  }while(Date.now()<deadline);
+  throw Object.assign(Error('Identitas WP dan tabel SPT Dilaporkan belum cocok dengan penugasan.'),{code:'SCOPE'});
 }
 
 // Runs only in the normal SPT taxpayer-search page. Returning a match never
@@ -70,22 +109,26 @@ export function submittedLink() {
     a.getClientRects().length && a.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
     a.innerText.trim() === 'SPT Dilaporkan' && a.origin === location.origin &&
     a.pathname.replace(/\/$/,'') === allowed && !a.search && !a.hash && !a.username && !a.password);
-  return links.length ? {url:links[0].href} : null;
+  return links.length ? {url:links[0].href,draftUrl:location.href} : null;
 }
 
-export async function openHomeModule({ext,homeTab,wp,module='spt',checkpoint=()=>{},onTab}) {
+export async function openHomeModule({ext,homeTab,wp,module='spt',checkpoint=()=>{},onTab,onSearch,reuseTab=false}) {
   if (module !== 'spt') throw Error('Modul awal penarikan adalah SPT per Wajib Pajak.');
   const owner = normalizeId(wp);
   if (!owner || !homeTab || !homePath.test(localPath(homeTab.url))) throw Error('Buka beranda Coretax, login, dan isi satu NPWP.');
   await checkpoint();
   const original = await ext.tabs.get(homeTab.id);
   if (!homePath.test(localPath(original.url))) throw Error('Tab beranda sudah berpindah. Buka kembali beranda Coretax.');
-  // Open the same page as the SPT menu link; background tabs need not render its dropdown.
-  const work = await ext.tabs.create({url:origin + searchPath,active:false,
+  if (reuseTab && (original.url !== homeTab.url || original.pendingUrl && original.pendingUrl !== original.url))
+    throw Object.assign(Error('Tab beranda sudah berpindah. Buka kembali beranda Coretax.'),{code:'SCOPE'});
+  const work = reuseTab ? original : await ext.tabs.create({url:taxpayerSearchUrl,active:false,
     ...(Number.isInteger(original.windowId)?{windowId:original.windowId}:{})});
-  await onTab?.(work.id);
+  if(reuseTab){
+    await ext.tabs.update(work.id,{url:taxpayerSearchUrl});
+    onSearch?.();
+  }else await onTab?.(work.id);
   const read = async(func,...args) => {
-    const [frame] = await ext.scripting.executeScript({target:{tabId:work.id},func,args});
+    const [frame] = await ext.scripting.executeScript({target:{tabId:work.id},func,args,injectImmediately:true});
     return frame?.result;
   };
   async function waitFor(test,message) {
@@ -94,7 +137,7 @@ export async function openHomeModule({ext,homeTab,wp,module='spt',checkpoint=()=
       await checkpoint();
       const tab = await ext.tabs.get(work.id);
       let value;
-      // A new Coretax tab can briefly redirect while restoring its session.
+      // Navigation can briefly redirect while Coretax restores its session.
       if (localPath(tab.url)) {
         try { value = await test(tab); }
         catch (error) {
@@ -116,10 +159,10 @@ export async function openHomeModule({ext,homeTab,wp,module='spt',checkpoint=()=
     'Tautan SPT Dilaporkan untuk WP terpilih belum tersedia.');
   if (!listPath.test(localPath(target.url))) throw Error('Alamat daftar SPT untuk WP terpilih belum dapat dipastikan.');
   await checkpoint();
-  if ((await ext.tabs.get(work.id)).url !== target.url) await ext.tabs.update(work.id,{url:target.url});
-  return waitFor(async tab => {
-    if (tab.url !== target.url) return null;
-    const result = await read(visibleTables,{discoverSubmitted:true,wp:owner,url:target.url});
-    return result?.match ? {tabId:work.id,url:tab.url} : null;
-  },'Identitas WP dan tabel SPT Dilaporkan belum cocok dengan penugasan.');
+  const current=await ext.tabs.get(work.id);
+  if(reuseTab && (current.url!==target.url && current.url!==target.draftUrl || current.pendingUrl && current.pendingUrl!==target.url))
+    throw Object.assign(Error('Tab Coretax berpindah sebelum daftar SPT dibuka.'),{code:'SCOPE'});
+  if(current.url!==target.url && current.pendingUrl!==target.url)await ext.tabs.update(work.id,{url:target.url});
+  const submitted=await waitForSubmitted(ext,work.id,target.url,owner,checkpoint);
+  return {...submitted,draftUrl:target.draftUrl};
 }

@@ -2,6 +2,7 @@
 // code identifies a business activity; it does not establish an obligation or finding.
 import {kbli} from './catalog-data.js';
 import {kluZ} from './klu-z.js';
+import {getSpecialProbisProcedure,getSpecialProbisProfile} from './probis-special-catalog.js';
 export const probisPrograms=[
   {first:1,last:3,code:'PB-PANEN',title:'Jumlah panen, stok, dan penjualan',
     coretaxSources:["Daftar faktur keluaran bila tersedia"],
@@ -41,9 +42,23 @@ export const probisPrograms=[
     documents:[["pesanan","Pesanan atau kontrak transaksi terpilih"],["pelaksanaan","Bukti pelaksanaan dan pembayaran transaksi"]]},
 ];
 
-export function publicGuide(code) {
+const agricultureGuide={...probisPrograms[0],documents:[...probisPrograms[0].documents,
+  ['lahan','Daftar petak dan jadwal tanam atau panen'],
+  ['timbang','Bukti timbang dan serah terima hasil'],
+  ['pelunasan','Rincian pelunasan berdasarkan penjualan'],
+  ['jasa','Kontrak dan catatan pekerjaan jasa pertanian']
+]};
+
+export function publicGuide(code,profileId) {
+  const special=profileId&&getSpecialProbisProfile(profileId);
+  if(special)return special.guide;
   const division=Number(code.slice(0,2));
+  if(division===1)return agricultureGuide;
   return probisPrograms.find(g=>g.first!==null && division>=g.first && division<=g.last) || probisPrograms.at(-1);
+}
+export function probisDocumentSource(reference,year,guide,document) {
+  return {klu:reference.code,edition:reference.edition,year:String(year),procedure:guide.code,
+    check:guide.documentChecks?.get(document)??guide.check,document};
 }
 export function probisSourceFields(source) {
   if(!source)return {};
@@ -57,14 +72,16 @@ export function validatedProbisSource(source,year) {
   const fail=()=>{throw Error('Periksa asal saran Probis, tahun, serta kode dokumen.');};
   if(!source || typeof source.klu!=='string' || typeof source.year!=='string' || !/^(?:19|20)\d{2}$/.test(source.year) ||
     (year!==undefined && String(year)!==source.year))fail();
-  if(source.edition==='Registrasi Coretax'){
+  if(['Registrasi Coretax','Profil Coretax'].includes(source.edition)){
     if(!isRegisteredProbisCode(source.klu))fail();
   }else{
     if(!['2020','2025','KLU Z'].includes(source.edition)||!(source.edition==='KLU Z'?/^Z\d{4}$/:/^\d{5}$/).test(source.klu))fail();
     const catalog=source.edition==='KLU Z'?kluZ:kbli[source.edition];
     if(!Object.hasOwn(catalog,source.klu))fail();
   }
-  const guide=publicGuide(source.klu);
+  const special=getSpecialProbisProcedure(source.procedure);
+  if(special&&source.edition.endsWith(' Coretax'))fail();
+  const guide=special||publicGuide(source.klu);
   if(source.procedure!==guide.code || !guide.documents.some(([id])=>id===source.document))fail();
   if(typeof source.check!=='string' || !source.check.trim() || source.check.length>500)fail();
   return {klu:source.klu,edition:source.edition,year:source.year,procedure:source.procedure,check:source.check,document:source.document};

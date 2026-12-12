@@ -51,6 +51,43 @@ test('resetting an indexed review survives reopening, requires a merge choice an
   assert.equal(reset.clearedRows.length,0);assert.equal(readAudit(reset.auditLog).length,2);
 });
 const then='2026-10-02T11:12:13.000Z',later='2026-10-03T11:12:13.000Z';
+test('selected procedures merge by catalogue code and remain compatible with old work files',()=>{
+  const local={rows:[row('lokal')],programTests:{'SPT-VERSI':{status:'Selesai',reason:'Versi terakhir ditemukan.',proof:'Daftar SPT · Maret 2025'}}};
+  const file={programTests:{'INV-PINDAI':{status:'Menunggu bukti',reason:'Perlu dokumen asli.',proof:''}}};
+  markEdit(local,'programTests','SPT-VERSI');markEdit(file,'programTests','INV-PINDAI');
+  const merged=mergeWork(planMerge(local,file));
+  assert.deepEqual(merged.programTests,{...local.programTests,...file.programTests});
+  assert.deepEqual(merged.rows,local.rows);
+  assert.equal(workAuditRows(merged)[0].Bagian,'Daftar uji');
+  assert.match(workAuditRows(local)[0].Butir,/SPT-VERSI · Cocokkan versi SPT/);
+  assert.deepEqual(validateTimes(merged.editTimes,merged),merged.editTimes);
+  assert.deepEqual(mergeWork(planMerge(merged,{rows:[]})).programTests,merged.programTests);
+  assert.deepEqual(mergeWork(planMerge({rows:[]},file)).programTests,file.programTests);
+});
+
+test('divergent test results and removed selections need an explicit merge choice',()=>{
+  const code='SPT-VERSI',stamp=JSON.stringify(['programTests',code]);
+  const selected={status:'Belum diuji',reason:'',proof:''};
+  const finished={status:'Selesai',reason:'Cocok dengan daftar.',proof:'Bukti penerimaan 25/Maret'};
+  const local={programTests:{[code]:selected},editTimes:{[stamp]:then}};
+  const file={programTests:{[code]:finished},editTimes:{[stamp]:later}};
+  const conflict=planMerge(local,file);
+  assert.equal(conflict.decisions[0].rule,'pilih');
+  assert.throws(()=>mergeWork(conflict),/Pilih versi/);
+  assert.deepEqual(mergeWork(conflict,{[stamp]:'berkas'}).programTests[code],finished);
+  assert.equal(planMerge(file,structuredClone(file)).decisions[0].rule,'sama');
+  const removed=structuredClone(local);
+  removed.programTests[code]=null;markEdit(removed,'programTests',code,selected,null);
+  assert.equal(readAudit(removed.auditLog).at(-1).action,'removeProgramTest');
+  assert.equal(workAuditRows(removed).at(-1).Catatan,'Prosedur dilepas dari daftar uji');
+  assert.deepEqual(validateTimes(removed.editTimes,removed),removed.editTimes);
+  const restoring=planMerge(removed,file);
+  assert.equal(restoring.decisions[0].rule,'pilih');
+  assert.equal(mergeWork(restoring,{[stamp]:'lokal'}).programTests[code],null);
+  assert.deepEqual(mergeWork(restoring,{[stamp]:'berkas'}).programTests[code],finished);
+  assert.equal(mergeWork(planMerge({rows:[]},removed)).programTests[code],null);
+});
+
 test('edit history retains both sessions and labels legacy last-edit timestamps separately',()=>{
   const local={rows:[row('sama')],editTimes:{[key]:then}};
   markEdit(local,'rows',id);

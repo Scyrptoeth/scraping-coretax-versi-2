@@ -1,6 +1,7 @@
 import {normalizeId} from '../app-data.js';
 import {rowsOf,worksheet} from './model.js';
 import {vatCoverage} from './vat-coverage.js';
+import {displayedVatInvoice} from './vat-invoice.js';
 
 export const portalTypes={
   PK:{label:'Faktur Pajak Keluaran',parts:['a2'],owner:'NPWP Penjual'},
@@ -173,9 +174,15 @@ function sourceGrid(pkg,forms,type,columns={}){
       const successful=(entry?.pages||[]).filter(p=>p?.IsSuccessful!==false&&!p?.Errors?.length);
       for(const r of rowsOf({pages:successful})){
         for(const [k,v] of Object.entries(r))if(typeof v==='number'||typeof v==='string')available.add(k);
-        const originalNumber=columns.number?r[columns.number]:r.DocumentNumber??r.TaxInvoiceNumber??r.InvoiceNumber;
+        const displayed=displayedVatInvoice(entry,r);
+        const defaultNumber=displayed?displayed.number?.value:r.DocumentNumber??r.TaxInvoiceNumber??r.InvoiceNumber;
+        const originalNumber=columns.number?r[columns.number]:defaultNumber;
+        const readAmount=(field,native)=>{
+          if(columns[field])return amount(r[columns[field]]);
+          return displayed?displayed[field]?.value??null:amount(r[native]);
+        };
         docs.push({period:f.period,number:documentNumber(originalNumber),originalNumber,
-          base:amount(r[columns.base||'TaxBase']),vat:amount(r[columns.vat||'VAT']),source:entry.path,part:part.toUpperCase(),version:f.version});
+          base:readAmount('base','TaxBase'),vat:readAmount('vat','VAT'),source:entry.path,part:part.toUpperCase(),version:f.version});
       }
     }
   }

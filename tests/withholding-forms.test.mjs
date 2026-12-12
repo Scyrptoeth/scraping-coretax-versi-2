@@ -100,6 +100,30 @@ test('displayed rupiah cells preserve amounts and their location without certify
   assert.equal(financialPosition(f,wp).amount,null);
   assert.equal(withholdingSnapshot(f,{npwp:'0000000000000028'}).length,0);
 });
+test('displayed employee annex totals require a whole traversal and retain explicit zeros and repeated slip numbers',()=>{
+  const shown={'NOMOR BUKTI POTONG':'UJI-1','PENGHASILAN BRUTO (Rp)':'1.234,56','PAJAK PENGHASILAN (Rp)':'0,00'};
+  const second={...shown,'PENGHASILAN BRUTO (Rp)':'100,04','PAJAK PENGHASILAN (Rp)':'8,20'};
+  const f=captured('PPH2126',1,{A21IncomeTaxWithheld:22},{'l3-bp21':[shown,second],'l3-bp26':[]});
+  for(const [part,total] of [['l3-bp21',2],['l3-bp26',0]]){
+    const e=f.parts.get(part);
+    Object.assign(e.cap,{baris:total,total,lengkap:false});
+    Object.assign(e.cap.konteks,{cuplikanTampilan:true,bagian:part});
+    e.cap.halamanSumber=[{metode:'Tabel tampak',pencocokan:{urutan:{id:'luring-'+part,halaman:1},
+      awalTampilan:true,akhirTampilan:true,...(total===0?{nolPadaSumber:true}:{})}}];
+  }
+  const read=()=>withholdingForm(f,wp).displayed;
+  assert.deepEqual(read().map(row=>[row.Kode,row['Baris tampilan'],row['Bruto pada tampilan (Rp)'],row['PPh pada tampilan (Rp)'],row['Baris bernomor bukti berulang']]),
+    [['l3-bp21',2,1334.6,8.2,1],['l3-bp26',0,0,0,0]]);
+  assert.match(read()[0].Sumber,/\/l3-bp21\.json$/);
+  assert.ok(formSheets([f],{manifest:{wp}})[0].rows.some(row=>row.includes(1334.6)));
+  second['PAJAK PENGHASILAN (Rp)']='—';
+  assert.equal(read()[0]['PPh pada tampilan (Rp)'],null);
+  assert.equal(withholdingForm(f,wp).attachments.find(row=>row.Kode==='l3-bp21').PPh,null);
+  f.parts.get('l3-bp21').cap.halamanSumber[0].pencocokan.morePagesAvailable=true;
+  assert.deepEqual(read().map(r=>r.Kode),['l3-bp26']);
+  f.parts.get('l3-bp26').cap.konteks.spt.pemb=0;
+  assert.equal(read().length,0);
+});
 test('all 104 withholding returns in the four fictitious packages preserve amounts from their own parents and details',async t=>{
   const dir=process.env.VERITAX_FIXTURES;if(!dir)return t.skip('Four fictitious examples are optional');
   const counts={PPH2126:0,UNIFIKASI:0};let without=0;

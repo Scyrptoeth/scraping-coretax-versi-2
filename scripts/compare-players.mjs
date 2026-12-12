@@ -1,15 +1,16 @@
 // Read both installed extensions through their visible interfaces in separate offline profiles.
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {basename,join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {decodeText,readZip} from '../extension/archive/zip.js';
 
 const {values}=parseArgs({options:{zip:{type:'string'},studio:{type:'string'},player:{type:'string',default:'extension'},
-  role:{type:'string',default:'Pemeriksa'},out:{type:'string'},candidate:{type:'string'},years:{type:'string'}}});
-if(!values.zip||!values.studio||!values.out)throw Error('Isi --zip BERKAS, --studio FOLDER dan --out LAPORAN_BARU.json. Pilihan lain: --player FOLDER, --role PERAN, --candidate ZIP dan --years 2023,2024,2025.');
+  role:{type:'string',default:'Pemeriksa'},out:{type:'string'},candidate:{type:'string'},years:{type:'string'},exports:{type:'string'}}});
+if(!values.zip||!values.studio||!values.out)throw Error('Isi --zip BERKAS, --studio HTML_ATAU_FOLDER dan --out LAPORAN_BARU.json. Pilihan lain: --player FOLDER, --role PERAN, --candidate ZIP, --years 2023,2024,2025 dan --exports FOLDER.');
 const years=(values.years||'').split(',').filter(Boolean);
 if(years.some(year=>!/^\d{4}$/.test(year))||new Set(years).size!==years.length)throw Error('Isi --years dengan tahun berbeda yang dipisahkan koma.');
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
@@ -23,35 +24,75 @@ function tableKey(name){
   if(/^buku besar saldo seluruh periode menurut$|^saldo buku besar seluruh periode$/.test(text))return 'buku besar saldo';
   if(/^objek (?:tanah dan bangunan|pajak) pbb$/.test(text))return 'objek pbb';
   if(text==='klu utama dan tambahan'||text==='klasifikasi lapangan usaha')return 'klu';
+  if(text==='bukti potong yang diterbitkan wp t bp terbit')return 'bukti potong yang diterbitkan wp';
   return text.replace(/^pph badan\b/,'badan').replace(/^pph orang pribadi\b/,'op')
     .replace(/^pph 21 26\b/,'pph2126').replace(/^pph unifikasi\b/,'unifikasi')
     .replace(/\binduk (?:angka )?per masa (?:dan )?versi$/,'induk').replace(/ di$/,'');
 }
-async function download(page,button){
-  const [file]=await Promise.all([page.waitForEvent('download'),button.click()]);
-  const entries=await readZip(await readFile(await file.path()));
+async function download(page,button,{studioFilledKkp=false,folder}={}){
+  const pending=page.waitForEvent('download',{timeout:120000});
+  const confirmations=[];
+  let file;
+  if(studioFilledKkp){
+    const dialog=page.locator('#dlg[open]');
+    const ready=pending.then(file=>({file}),error=>({error}));
+    const failure=page.locator('#kTplHasil').filter({hasText:/^Template tidak diisi:/});
+    const unavailable=failure.waitFor({timeout:120000}).then(async()=>({unavailable:(await failure.innerText()).trim()}),()=>ready);
+    await button.click();
+    while(!file){
+      const result=await Promise.race([ready,unavailable,dialog.waitFor({timeout:120000}).then(()=>({}),()=>ready)]);
+      if(result.error)throw result.error;
+      if(result.unavailable)return {unavailable:result.unavailable,confirmations};
+      if(result.file){file=result.file;continue;}
+      const heading=await dialog.getByRole('heading').innerText();
+      if(confirmations.includes(heading)||!['SPT Tahunan tidak ada di paket','Lembar data Coretax berukuran besar'].includes(heading))
+        throw Error('Konfirmasi ekspor KKP tidak dikenali.');
+      confirmations.push(heading);
+      await dialog.locator('#dlgOk').click();
+    }
+  }else [file]=await Promise.all([pending,button.click()]);
+  const name=basename(file.suggestedFilename()),bytes=await readFile(await file.path());
+  const entries=await readZip(bytes);
   if([...entries.values()].some(entry=>!entry.crcOk))throw Error('Ada bagian ekspor yang gagal diperiksa.');
-  return {name:file.suggestedFilename(),entries};
+  if(folder)await writeFile(join(folder,name),bytes,{flag:'wx',mode:0o600});
+  return {name,entries,confirmations};
 }
 const part=(file,name)=>file.entries.has(name)?decodeText(file.entries.get(name).data):'';
 const countMatches=(text,re)=>(text.match(re)||[]).length;
+const xmlEntities={amp:'&',apos:"'",gt:'>',lt:'<',quot:'"'};
+function xmlText(value){
+  return value.replace(/&(amp|apos|gt|lt|quot);/g,(_,name)=>xmlEntities[name]);
+}
+function workbookTargets(workbook){
+  const labels=(pattern)=>new Set([...workbook.matchAll(pattern)].map(match=>xmlText(match[1]).toLowerCase()));
+  const sheets=labels(/<sheet\b[^>]*\bname="([^"]+)"/g),ranges=labels(/<definedName\b[^>]*\bname="([^"]+)"/g);
+  return reference=>{
+    const location=xmlText(reference).replace(/^#/,'');
+    const cell=/^(.+)!\$?[a-z]{1,3}\$?\d+(?::\$?[a-z]{1,3}\$?\d+)?$/i.exec(location);
+    if(!cell)return ranges.has(location.toLowerCase());
+    return sheets.has(cell[1].replace(/^'|'$/g,'').replaceAll("''", "'").toLowerCase());
+  };
+}
 
 function workbookEvidence(file){
   const workbook=part(file,'xl/workbook.xml');
   if(!workbook||!part(file,'xl/_rels/workbook.xml.rels'))throw Error('Berkas Excel tidak memiliki bagian workbook.');
   const sheets=[...file.entries.keys()].filter(name=>/^xl\/worksheets\/sheet\d+\.xml$/.test(name)).map(name=>part(file,name));
+  const validTarget=workbookTargets(workbook);
+  const locations=sheets.flatMap(xml=>[...xml.matchAll(/<hyperlink\b[^>]*\blocation="([^"]+)"/g)].map(match=>match[1]));
   return {sheets:sheets.length,formulas:sheets.reduce((n,xml)=>n+countMatches(xml,/<f(?:\s[^>]*)?>/g),0),
     formulaErrors:sheets.reduce((n,xml)=>n+countMatches(xml,/<c\b[^>]*\bt="e"/g),0),
-    sheetLinks:sheets.reduce((n,xml)=>n+countMatches(xml,/<hyperlink\b/g),0)};
+    sheetLinks:sheets.reduce((n,xml)=>n+countMatches(xml,/<hyperlink\b/g),0),internalLinks:locations.length,
+    resolvedInternalLinks:locations.filter(validTarget).length,confirmations:file.confirmations};
 }
 function documentEvidence(doc,companion){
   const document=part(doc,'word/document.xml'),rels=part(doc,'word/_rels/document.xml.rels');
   if(!document)throw Error('Berkas Word tidak memiliki isi dokumen.');
-  const workbook=part(companion,'xl/workbook.xml');
+  const validTarget=workbookTargets(part(companion,'xl/workbook.xml'));
   const localTargets=[...rels.matchAll(/\bTarget="([^"#]+\.xlsx)#([^"#]+)"/gi)];
   return {links:countMatches(document,/<w:hyperlink\b/g),workbookLinks:localTargets.length,
     resolvedWorkbookLinks:localTargets.filter(([,file,anchor])=>
-      decodeURIComponent(file)===companion.name&&workbook.includes('name="'+anchor+'"')).length};
+      xmlText(decodeURIComponent(file))===companion.name&&validTarget(decodeURIComponent(anchor))).length};
 }
 
 async function dashboardCoverage(page){
@@ -82,7 +123,7 @@ async function paymentProfile(page,nav){
   },count);
 }
 
-async function inspectYears(page,nav,studio){
+async function inspectYears(page,nav,studio,profile){
   const open=async menu=>{
     const name=new RegExp('^'+menu);
     await nav.getByRole('button',{name}).click();
@@ -96,6 +137,8 @@ async function inspectYears(page,nav,studio){
   };
   const evidence={};
   for(const year of years){
+    const folder=values.exports?resolve(values.exports,profile,year):undefined;
+    if(folder)await mkdir(folder,{recursive:true,mode:0o700});
     await open('Dasbor');
     await selectYear(year,'#v-ringkas');
     const dashboard=await page.locator(studio?'.d1-kpi:visible':'#screen .kpi:visible').evaluateAll((cards,isStudio)=>cards.map(card=>[
@@ -117,7 +160,8 @@ async function inspectYears(page,nav,studio){
         if(await yearButton.getAttribute('aria-pressed')!=='true')await yearButton.click();
         if(await last.getAttribute('aria-pressed')!=='true')await last.click();
       }else{
-        await selectYear(year);
+        const yearFilter=page.getByRole('group',{name:'Filter tahun pajak SPT',exact:true});
+        await yearFilter.getByRole('button',{name:year+', '}).click();
         await last.setChecked(true);
       }
       const latest=await visibleCount();
@@ -131,14 +175,29 @@ async function inspectYears(page,nav,studio){
     await (studio?page.getByRole('tab',{name:/format SE-08/,selected:true}):
       page.getByRole('button',{name:'KKP',exact:true,pressed:true})).waitFor();
     await selectYear(year,'#v-kerja');
-    const exportKkp=studio?page.locator('#kXlLengkap'):button('Excel semua KKP');
+    const useStudioTemplate=studio&&Boolean(await page.locator('#kIsi:visible').count());
+    const exportKkp=studio?page.locator(useStudioTemplate?'#kIsi:visible':'#kXlLengkap:visible'):button('Excel semua KKP');
     const indices=studio?await page.locator('.kkplist [data-ref]').evaluateAll(items=>items.map(item=>item.dataset.ref)
       .filter(ref=>!['SIM','TS','JD','TL','TI','DOK'].includes(ref))):
       await page.getByRole('combobox',{name:'Pilih indeks KKP'}).locator('option').evaluateAll(items=>items.map(item=>item.value));
-    const kkp={indices,excel:await exportKkp.count()?workbookEvidence(await download(page,exportKkp)):null};
+    const kkp={indices,excel:null};
+    if(await exportKkp.count()){
+      const output=await download(page,exportKkp,{studioFilledKkp:useStudioTemplate,folder});
+      if(output.unavailable){
+        kkp.templateStatus=output.unavailable;
+        await open('Muat paket');
+        const legacy=page.locator('#kXlLengkap:visible');
+        if(await legacy.count()){
+          const heading=await page.locator('#kkpLainKartu h2').innerText();
+          kkp.legacyYear=heading.match(/\bTP\s+(\d{4})\b/)?.[1]??null;
+          if(kkp.legacyYear===year)kkp.legacyExcel=workbookEvidence(await download(page,legacy,{folder}));
+        }
+        await open('Kertas Kerja');
+      }else kkp.excel=workbookEvidence(output);
+    }
     await (studio?page.getByRole('tab',{name:'KKA (ND-306)',exact:true}):button('KKA')).click();
-    const xlsx=await download(page,studio?page.locator('#kkaLamp'):button('Excel kertas kerja'));
-    const doc=await download(page,studio?page.locator('#kkaWord'):button('Word'));
+    const xlsx=await download(page,studio?page.locator('#kkaLamp'):button('Excel kertas kerja'),{folder});
+    const doc=await download(page,studio?page.locator('#kkaWord'):button('Word'),{folder});
     evidence[year]={dashboard,coverage,spt,kkp,kka:{excel:workbookEvidence(xlsx),word:documentEvidence(doc,xlsx)}};
   }
   return evidence;
@@ -154,45 +213,61 @@ function dashboardNumber(text){
 function dashboardResults(studio,player,candidate){
   const indicators={};
   const label=value=>value==='PPN kurang bayar disetor'?'PPN kurang bayar menurut SPT':value;
-  const status=value=>value===null?'Belum tersedia':value.value===0?'Nol':'Tersedia';
+  const status=(value,coverage)=>coverage==='Data sebagian'?'Cakupan sebagian':
+    value===null||coverage==='Belum dapat dihitung'?'Belum tersedia':value.value===0?
+      (coverage==='Sesuai cakupan paket'?'Nol sesuai cakupan paket':'Nol pada tampilan'):'Tersedia';
   const compare=(a,b)=>a&&b?(Math.abs(a.value-b.value)<=Math.max(a.step,b.step)/2
     ?(a.step===1&&b.step===1?'Cocok':'Cocok pada presisi tampilan'):'Berbeda'):'Belum dapat dibandingkan';
   for(const year of years){
     const [s,p,c]=[studio,player,candidate].map(report=>new Map((report?.byYear?.[year].dashboard||[]).map(([key,text])=>[label(key),text])));
     const keys=new Set([...s.keys(),...p.keys(),...c.keys()]);
+    const coverage=(report,indicator)=>report?.byYear?.[year].coverage?.find(row=>row.indicator===indicator)?.scope;
     indicators[year]=[...keys].filter(Boolean).map(indicator=>{
       const a=dashboardNumber(s.get(indicator)),b=dashboardNumber(p.get(indicator)),d=dashboardNumber(c.get(indicator));
-      return {indicator,studio:status(a),player:status(b),studioPlayer:compare(a,b),
-        ...(candidate?{candidate:status(d),playerCandidate:compare(b,d)}:{})};
+      return {indicator,studio:status(a),player:status(b,coverage(player,indicator)),studioPlayer:compare(a,b),
+        ...(candidate?{candidate:status(d,coverage(candidate,indicator)),playerCandidate:compare(b,d)}:{})};
     });
     for(const entry of [studio,player,candidate])if(entry)delete entry.byYear[year].dashboard;
   }
   return indicators;
 }
 
-async function inspect(dir,studio,input,profile){
-  const ext=resolve(dir),manifest=JSON.parse(await readFile(join(ext,'manifest.json'),'utf8'));
+async function inspect(path,studio,input,profile){
+  const app=resolve(path),standalone=studio&&/\.html?$/i.test(app);
+  const manifest=standalone?null:JSON.parse(await readFile(join(app,'manifest.json'),'utf8'));
   const browser=await chromium.launchPersistentContext(join(temp,profile),{channel:'chromium',headless:true,offline:true,
-    viewport:{width:1600,height:950},executablePath:process.env.CHROMIUM_PATH||undefined,
-    args:['--disable-background-networking','--disable-extensions-except='+ext,'--load-extension='+ext]});
+    viewport:{width:1366,height:768},executablePath:process.env.CHROMIUM_PATH||undefined,
+    args:['--disable-background-networking',...(standalone?[]:['--disable-extensions-except='+app,'--load-extension='+app])]});
   try{
     let external=0,errors=0;await browser.route(/^https?:/,async route=>{external++;await route.abort();});
-    const worker=browser.serviceWorkers()[0]||await browser.waitForEvent('serviceworker');
     const page=await browser.newPage();page.on('pageerror',()=>errors++);
-    await page.goto(new URL('analisis/index.html',worker.url()).href);
+    const worker=standalone?null:browser.serviceWorkers()[0]||await browser.waitForEvent('serviceworker');
+    await page.goto(standalone?pathToFileURL(app).href:new URL('analisis/index.html',worker.url()).href);
+    const version=manifest?.version??(await page.locator('.brand p').first().innerText()).match(/\bv(\d+(?:\.\d+)+)\b/)?.[1];
+    if(!version)throw Error('Versi pemutar tidak ditemukan.');
     const start=page.getByRole('button',{name:'Mulai',exact:true});
     if(studio&&await start.isVisible())await start.click();
     await page.locator(studio?'#peranSel':'#role').selectOption({label:values.role});
     await page.locator('#filePkg').setInputFiles({name:'paket.zip',mimeType:'application/zip',buffer:input});
     await page.waitForFunction(sel=>Boolean(document.querySelector(sel)?.value),studio?'#wpSel':'#taxpayer',{timeout:120000});
-    const nav=page.getByRole('navigation',{name:'Bagian aplikasi'}),available=[];
+    const nav=page.getByRole('navigation',{name:'Bagian aplikasi'}),available=[],bottomByMenu={};
     // Controls that require a package are enabled after loading has completed.
     await nav.getByRole('button',{name:/^Data mentah/}).click({timeout:120000});
     for(const menu of menus){
-      const control=nav.getByRole('button',{name:new RegExp('^'+menu)});
+      const knowledge=studio&&menu==='Peraturan'&&await nav.getByRole('button',{name:'Pusat Pengetahuan',exact:true}).count();
+      const label=new RegExp('^'+(knowledge?'Pusat Pengetahuan':menu));
+      const control=nav.getByRole('button',{name:label});
       if(await control.count()===1&&await control.isEnabled()){
         await control.click();
-        await nav.locator('[aria-current="page"],[aria-selected="true"]').filter({hasText:new RegExp('^'+menu)}).first().waitFor();
+        await nav.locator('[aria-current="page"],[aria-selected="true"]').filter({hasText:label}).first().waitFor();
+        if(knowledge)await page.locator('#pusatRak').getByRole('button',{name:'Peraturan',exact:true}).click();
+        bottomByMenu[menu]=await page.locator('main').evaluate(main=>{
+          const overflow=getComputedStyle(main).overflowY;
+          const scroll=['auto','scroll'].includes(overflow)?main:document.scrollingElement;
+          scroll.scrollTop=scroll.scrollHeight;
+          const {scrollTop,clientHeight,scrollHeight}=scroll;
+          return {scrollTop,scrollHeight,clientHeight,reached:scrollTop+clientHeight>=scrollHeight-1};
+        });
         available.push(menu);
       }
     }
@@ -203,9 +278,9 @@ async function inspect(dir,studio,input,profile){
       const match=/^(.+?)\s+([\d.]+) baris(?:\s*·\s*[\d.]+ kolom)?$/i.exec(name.replace(/\s+/g,' ').trim());
       if(match)tables.push({title:match[1],rows:Number(match[2].replaceAll('.','')),key:tableKey(match[1])});
     }
-    const byYear=years.length?await inspectYears(page,nav,studio):undefined;
+    const byYear=years.length?await inspectYears(page,nav,studio,profile):undefined;
     const profilePayments=years.length&&!studio?await paymentProfile(page,nav):undefined;
-    return {version:manifest.version,menus:available,tables,byYear,profilePayments,externalRequests:external,pageErrors:errors};
+    return {version,menus:available,bottomByMenu,tables,byYear,profilePayments,externalRequests:external,pageErrors:errors};
   }finally{await browser.close();}
 }
 try{

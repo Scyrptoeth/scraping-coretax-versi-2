@@ -11,6 +11,8 @@ manifest = json.loads((EXTENSION / "manifest.json").read_text())
 version = manifest["version"]
 site = ROOT / "dist" / "site"
 site.mkdir(parents=True, exist_ok=True)
+for name in ("brand.svg", "dm-sans.ttf", "dm-sans-OFL.txt"):
+    shutil.copyfile(EXTENSION / name, site / name)
 for path in (ROOT / "site").iterdir():
     if path.is_file() and not path.name.startswith("."):
         destination = site / path.name
@@ -22,12 +24,13 @@ downloads = site / "download"
 downloads.mkdir(exist_ok=True)
 archive = downloads / f"scraping-coretax-v2-{version}.zip"
 allowed = {".html", ".js", ".mjs", ".css", ".json", ".png", ".woff2", ".txt"}
-required = {"manifest.json", "background.js", "app.html", "analisis/index.html", *manifest["icons"].values()}
+ui_assets = {"dm-sans.ttf", "brand.svg", "clarity.svg", "dm-sans-OFL.txt", "lucide-LICENSE.txt", "app-clarity.js", "app-icons.js"}
+required = {*ui_assets, "manifest.json", "background.js", "app.html", "analisis/index.html", *manifest["icons"].values()}
 with zipfile.ZipFile(archive, "w") as out:
     for file in sorted(EXTENSION.rglob("*")):
         if not file.is_file() or file.name.startswith("."):
             continue
-        if file.is_symlink() or file.suffix not in allowed:
+        if file.is_symlink() or (file.suffix not in allowed and file.relative_to(EXTENSION).as_posix() not in ui_assets):
             raise ValueError(f"Unexpected release asset: {file}")
         member = zipfile.ZipInfo(file.relative_to(EXTENSION).as_posix())
         member.compress_type = zipfile.ZIP_DEFLATED

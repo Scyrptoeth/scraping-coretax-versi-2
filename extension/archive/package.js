@@ -1,8 +1,10 @@
 import { asBytes, decodeText, readZip, safePath, utf8, writeZip } from "./zip.js";
 import {sourceCoverage} from './source-coverage.js';
+import {sources} from '../app-data.js';
 
 const encryptedVersion = bytes => String.fromCharCode(...bytes.subarray(0, 5));
 const currentIterations = 600000;
+const veritaxDiagnosticPath = 'log/galat-diketahui.json';
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
 
 export async function sha256(source) {
@@ -56,6 +58,30 @@ function checkDataPath(path) {
 }
 
 function singleLine(value) { return String(value ?? "").replace(/[\r\n]+/g, " "); }
+const stageNames={...sources,cariWp:'Pencarian WP dan pemeriksaan sesi',
+  sumberPendukung:'Persiapan sumber pendukung',ulangSumber:'Persiapan percobaan ulang',kembali:'Kembali ke beranda Coretax'};
+const recordedDuration=step=>Number.isSafeInteger(step?.durasiMs)&&step.durasiMs>=0&&
+  typeof step.selesai==='string'&&Number.isFinite(Date.parse(step.selesai));
+
+export function captureTiming(eksekusi) {
+  const attempts=eksekusi?.pembacaanCoretax;
+  if(!Array.isArray(attempts)||!attempts.length)return null;
+  const durations=attempts.filter(recordedDuration).map(attempt=>attempt.durasiMs);
+  const preparation=eksekusi.penyiapanHasil?.durasiMs;
+  const stages=new Map();
+  for(const attempt of attempts){
+    if(!Array.isArray(attempt?.tahap))continue;
+    for(const stage of attempt.tahap){
+      if(!recordedDuration(stage)||!Object.hasOwn(stageNames,stage.kode))continue;
+      stages.set(stage.kode,(stages.get(stage.kode)||0)+stage.durasiMs);
+    }
+  }
+  return {jumlahUpaya:attempts.length,upayaDenganDurasi:durations.length,
+    pembacaanCoretaxMs:durations.length?durations.reduce((sum,ms)=>sum+ms,0):null,
+    penyiapanHasilMs:Number.isSafeInteger(preparation)&&preparation>=0?preparation:null,
+    perTahap:[...stages].sort((a,b)=>b[1]-a[1]).map(([kode,durasiMs])=>({kode,durasiMs}))};
+}
+
 function minutesFor(manifest, digest,entries) {
   const lines = [
     "Berita acara penarikan data Coretax", "",
@@ -65,13 +91,23 @@ function minutesFor(manifest, digest,entries) {
     ["Dasar penugasan", manifest.penugasan.jenis],
     ["Nomor dasar", manifest.penugasan.nomor || "-"], ["Tanggal dasar", manifest.penugasan.tanggal],
     ["Ditarik oleh", manifest.penarik.nama || "-"], ["Periode", manifest.periode],
-    ["Jumlah berkas", manifest.ringkas.file], ["Berkas tidak lengkap", manifest.ringkas.tidakLengkap],
+    ["Jumlah berkas", manifest.ringkas.file], ["Berkas ditandai belum lengkap", manifest.ringkas.tidakLengkap],
     ["Pengambilan gagal", manifest.ringkas.gagal], ["Hash daftar file", manifest.hashDaftar],
     ["Hash MANIFEST.json", digest]
   ];
+  const timing=captureTiming(manifest.eksekusi);
+  if(timing){
+    const {jumlahUpaya,upayaDenganDurasi,pembacaanCoretaxMs,penyiapanHasilMs,perTahap}=timing;
+    const seconds=ms=>new Intl.NumberFormat('id-ID',{maximumFractionDigits:3}).format(ms/1000)+' detik';
+    lines.push('', 'Durasi tarikan yang tercatat', ['Upaya pembacaan Coretax dengan durasi tercatat',upayaDenganDurasi+' dari '+jumlahUpaya]);
+    if(pembacaanCoretaxMs!==null)lines.push(['Durasi pembacaan Coretax tercatat',seconds(pembacaanCoretaxMs)]);
+    if(penyiapanHasilMs!==null)lines.push(['Durasi penyiapan hasil',seconds(penyiapanHasilMs)]);
+    if(perTahap.length)lines.push('', 'Durasi per tahap yang tercatat',
+      ...perTahap.map(({kode,durasiMs})=>[stageNames[kode],seconds(durasiMs)]));
+  }
   if(Array.isArray(manifest.opsi?.sumber)){
     lines.push('','Cakupan sumber yang dipilih');
-    for(const row of sourceCoverage(manifest,entries).filter(r=>r['Pilihan penarik']==='Dipilih')){
+    for(const row of sourceCoverage(manifest,entries,true).filter(r=>r['Pilihan penarik']==='Dipilih')){
       lines.push([row.Sumber,row.Hasil+' ('+row['Berkas terbaca']+' berkas).']);
     }
   }
@@ -128,6 +164,13 @@ function compareMinutes(minutes, manifest, report) {
   if (manifest.penarik?.nama && operator && operator !== manifest.penarik.nama) report.issues.push("Nama penarik dalam berita acara berbeda.");
 }
 
+function isVeritaxDiagnostic(file) {
+  try {
+    const log=JSON.parse(decodeText(file.data));
+    return log?.format==='CAP-GALAT-DIKETAHUI'&&log.versi===1&&Array.isArray(log.galat);
+  } catch { return false; }
+}
+
 export async function readPackage(source, { password = "" } = {}) {
   let bytes = await asBytes(source);
   const encrypted = ["CAPX1", "CAPX2"].includes(encryptedVersion(bytes));
@@ -176,8 +219,13 @@ export async function readPackage(source, { password = "" } = {}) {
     } catch { issues.push("Isi JSON tidak sesuai pada " + item.path); }
   }
   const roots = new Set(["MANIFEST.json", "BERITA-ACARA.txt", "MANIFEST.sha256"]);
-  for (const path of zip.keys()) {
-    if (!roots.has(path) && !(path.startsWith("data/") && declared.has(path.slice(5)))) issues.push("Berkas tambahan: " + path);
+  for (const [path, file] of zip) {
+    if (roots.has(path) || path.startsWith("data/") && declared.has(path.slice(5))) continue;
+    if (path===veritaxDiagnosticPath && manifest.aplikasi==='VERITAX 1.78.0' && !sums.has(path) && isVeritaxDiagnostic(file)) {
+      report.unhashedDiagnostic=path;
+      continue;
+    }
+    issues.push("Berkas tambahan: " + path);
   }
   report.valid = issues.length === 0;
   return { manifest, entries, report, minutes };

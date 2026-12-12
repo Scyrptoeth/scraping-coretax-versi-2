@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {previewKind,previewWriter,savedPages,sameScope,coversRows,removePreview} from '../extension/app-spt-progress.js';
+import {previewKind,previewWriter,savedPages,sameScope,coversRows,coversSubmittedRows,removePreview} from '../extension/app-spt-progress.js';
 
 const scope={wp:'0000000000000017',period:'2025-01 s.d. 2025-03',types:'VAT_VATR',role:'ar',basis:'RUTIN',letter:'',date:'',officer:'Penguji',nip:''};
 const route='/returnsheets/id-ID/submitted-returnsheets/00000000-0000-4000-8000-000000000001';
@@ -49,6 +49,13 @@ test('work scope includes officer, assignment, optional NIP and period; rows com
   for(const k of Object.keys(scope))assert.equal(sameScope(scope,{...scope,[k]:'berbeda'}),false);
   assert.ok(sameScope(scope,{...scope}));assert.ok(coversRows([[a,b]],[[{'ID SPT':'ID-1','Model SPT':'Amendment 001'},a]]));
   assert.equal(coversRows([[a,b]],[[a,a]]),false);assert.equal(coversRows([[a,a]],[[a]]),false);
+});
+test('restoring a submitted-list read control keeps the row while changes to data and other tables remain observable',()=>{
+  const absent={...a,'Kolom 1':'','Nomor Bukti Penerimaan':'BPE-UJI'},available={...absent,'Kolom 1':'Lihat SPT'};
+  assert.equal(coversRows([[absent]],[[available]]),false);
+  assert.equal(coversSubmittedRows([[absent]],[[available]]),true);
+  assert.equal(coversSubmittedRows([[absent]],[[{...available,'Nomor Bukti Penerimaan':'BPE-LAIN'}]]),false);
+  assert.equal(coversSubmittedRows([[absent]],[[{...available,'Kolom 1':'NOMOR-UJI'}]]),false);
 });
 test('failed replacement leaves the previously committed header and pages usable',async()=>{
   const db=store(),w=writer(db);await w.page(page(a),report(1,1));

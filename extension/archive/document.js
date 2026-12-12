@@ -40,11 +40,21 @@ function tableFor(rows) {
     "<w:tblGrid>" + grid.repeat(columns) + "</w:tblGrid>" + content + "</w:tbl>";
 }
 
-export async function createDocx({ title, paragraphs = [], tables = [], companionWorkbook }) {
+export async function createDocx({ title, coverLines = [], summaryLines = [], paragraphs = [], tables = [], companionWorkbook }) {
   const body = [],workbookLinks=[];
+  for (const line of coverLines) body.push(paragraph(line, { bold: true, after: 70, keep: true }));
   if (title) body.push(paragraph(title, { bold: true, size: 32, after: 220, keep: true }));
+  if (summaryLines.length) {
+    body.push(paragraph('Ikhtisar', { bold: true, size: 24, keep: true }));
+    for (const line of summaryLines) body.push(paragraph(line));
+  }
   for (const text of paragraphs) body.push(paragraph(text));
+  let section;
   for (const table of tables) {
+    if (table.section && table.section !== section) {
+      section = table.section;
+      body.push(paragraph(section, { bold: true, size: 28, after: 130, keep: true }));
+    }
     if (table.title) body.push(paragraph(table.title, { bold: true, size: 24, after: 100, keep: true }));
     if(companionWorkbook&&table.workbookTarget){
       const targetSheet=/^KKA_L(1|2B|2C|3A|3B|4A|4B|5|6|7|8|9|10|11|12|13)_[0-9_]+$/.exec(table.workbookTarget);

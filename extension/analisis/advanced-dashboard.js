@@ -1,6 +1,11 @@
 import {packageLedger} from './profile.js';
-import {receiptFields,rowsOf,sptDay,submittedDay,worksheet} from './model.js';
+import {receiptFields,rowsOf,sptDay,submittedDay,typeNames,worksheet} from './model.js';
 import {box,button,card,dataTable,el,exportSheets,select,showDialog} from './ui.js';
+import {incomingWithholdingRows} from './incoming-withholding.js';
+import {documentDay,profileDay,profileFlagLabel} from './profile-overview.js';
+import {relatedParty} from './related-party.js';
+import {fieldValue,sourceLabel} from './display-fields.js';
+import {periodTitle} from './spt-forms.js';
 
 function sourceRows(pkg,source,path) {
   return pkg.entries.filter(e=>e.cap?.sumber===source||e.path===path)
@@ -32,30 +37,38 @@ export function eventsFor(pkg,year) {
   const registration=[
     ['jenispajak','jenis-pajak','Jenis pajak',['TaxTypeName','TaxTypeCode'],['RegistrationDate','ValidFrom'],['DeregistrationDate','RevocationDate','ValidTo']],
     ['alamat','alamat','Lokasi kegiatan',['ActivityName','AddressDetail'],['ValidFrom'],['ValidTo']],
-    ['sertel','sertifikat-elektronik','Sertifikat elektronik',['CertificateType','Status'],['ValidFrom','IssueDate'],['ValidTo','ExpiryDate']],
+    ['sertel','sertifikat-elektronik','Sertifikat elektronik',['CertificateTypeName'],['ValidFrom','IssueDate'],['ValidTo','ExpiryDate']],
     ['klu','klu','KLU',['TradeClassificationCode'],['ValidFrom'],['ValidTo']]
   ];
   for(const [id,path,label,labels,from,to] of registration){
     for(const r of sourceRows(pkg,id,'profil/'+path+'.json')){
-      const caption=labels.map(k=>r[k]).find(Boolean)||'';
+      const caption=labels.map(k=>fieldValue(k,r[k])).find(Boolean)||'';
       for(const [term,keys] of [['Mulai',from],['Berakhir',to]]){
         add(keys.map(k=>r[k]).find(v=>isoDay(v)),'Registrasi',[term,label,caption].filter(Boolean).join(' · '),r['Berkas sumber']);
       }
     }
   }
-  for(const r of sourceRows(pkg,'flag','profil/flag-wp.json'))if(r.FlagValue===true||r.FlagValue==='true')add(r.ValidFrom||r.StartDate||r.CreatedDate,'Penanda',r.FlagType,r['Berkas sumber'],periodYear(r.TaxPeriod),r.CaseNumber);
-  for(const r of sourceRows(pkg,'dokumen','profil/dokumen.json'))add(r.DocumentDate||r.IssueDate||r.CreatedDate,'Dokumen',r.DocumentTitle||r.DocumentTypeCode||'Dokumen',r['Berkas sumber'],'',r.DocumentNumber);
-  const kinds={VAT_VATR:'PPN',VAT_VATTRNTEVATC:'PPN pemungut',ICT_RCITR:'PPh Badan',ICT_PITR:'PPh OP',ICT_WITR:'PPh 21/26',ICT_WTR:'PPh Unifikasi'};
+  for(const r of sourceRows(pkg,'flag','profil/flag-wp.json'))if(r.FlagValue===true||r.FlagValue==='true')add(r.ValidFrom||r.StartDate||r.CreatedDate,'Penanda',profileFlagLabel(r.FlagType),r['Berkas sumber'],periodYear(r.TaxPeriod),r.CaseNumber);
+  for(const r of sourceRows(pkg,'dokumen','profil/dokumen.json')){
+    const day=documentDay(r.DocumentDate||r['TANGGAL DOKUMEN']||r.IssueDate||r.CreatedDate);
+    add(day,'Dokumen',r.DocumentTitle||r['JUDUL DOKUMEN']||r.DocumentTypeName||'Dokumen',r['Berkas sumber'],'',
+      r.DocumentNumber||r.LetterNumber||r['NOMOR DOKUMEN']);
+  }
   for(const r of sourceRows(pkg,'sptdaftar','spt/daftar.json')){
     const reported=submittedDay(r), due=sptDay(r.ExpectedReturnDate);
     const late=due && reported>due;
     const amendment=/amend|pembetulan|correction/i.test(r.ReturnSheetModel||'');
     const group=amendment?'Pembetulan SPT':late?'SPT melewati tanggal pada sumber':'Pelaporan SPT';
-    add(reported,group,[kinds[r.ReturnSheetTypeCode]||r.ReturnSheetTypeCode,r.TaxPeriodCode,r.ReturnSheetModel].filter(Boolean).join(' · '),r['Berkas sumber'],periodYear(r.TaxPeriodCode),Object.values(receiptFields(r)).join(' · '));
+    const kind=fieldValue('ReturnSheetTypeCode',r.ReturnSheetTypeCode)||'SPT';
+    const modelName=fieldValue('ReturnSheetModel',r.ReturnSheetModel);
+    const model=amendment&&modelName===r.ReturnSheetModel&&!/^Pembetulan\s+\d+$/i.test(modelName)?'Pembetulan':modelName;
+    add(reported,group,[kind,fieldValue('TaxPeriodCode',r.TaxPeriodCode),model].filter(Boolean).join(' · '),r['Berkas sumber'],periodYear(r.TaxPeriodCode),Object.values(receiptFields(r)).join(' · '));
   }
   for(const r of packageLedger(pkg)){
-    if(r.AccountingTypeCode!=='TaxNotice'&&!['TaxAssessment','NoticeOfTaxCollection'].includes(r.ReferenceType))continue;
-    add(r.PostingDate||r.TransactionDate,'Ketetapan dan tagihan',[r.ReferenceType||r.AccountingTypeCode,r.RevenueCode].filter(Boolean).join(' · '),
+    const noticeReference=['TaxAssessment','NoticeOfTaxCollection'].includes(r.ReferenceType);
+    if(r.AccountingTypeCode!=='TaxNotice'&&!noticeReference)continue;
+    const notice=noticeReference?fieldValue('ReferenceType',r.ReferenceType):'Ketetapan pajak';
+    add(r.PostingDate||r.TransactionDate,'Ketetapan dan tagihan',[notice,r.RevenueCode].filter(Boolean).join(' · '),
       r['Berkas sumber'],periodYear(r.PeriodCode),r.ReferenceNumber??r.Referensi);
   }
   return events.sort((a,b)=>a.Tanggal.localeCompare(b.Tanggal));
@@ -71,8 +84,10 @@ export function linksFor(pkg,year) {
     endpoints.set(record,[from,to]);rows.push(record);
   }
   const inYear=r=>(!year||(!isoDay(r.ValidFrom)||isoDay(r.ValidFrom)<=year+'-12-31')&&(!isoDay(r.ValidTo)||isoDay(r.ValidTo)>=year+'-01-01'));
-  for(const r of sourceRows(pkg,'pihak','profil/pihak-terkait.json').filter(inYear))if(r.PersonName){
-    row(me,point('pihak',r.PersonNIKTIN,r.PersonName),'Pihak terkait',r.PersonName,r.PersonNIKTIN,r['Berkas sumber']);
+  for(const r of sourceRows(pkg,'pihak','profil/pihak-terkait.json')){
+    const p=relatedParty(r);
+    if(p.name&&inYear({ValidFrom:profileDay(p.from),ValidTo:profileDay(p.to)}))
+      row(me,point('pihak',p.id,p.name),'Pihak terkait',p.name,p.id,r['Berkas sumber']);
   }
   for(const r of sourceRows(pkg,'alamat','profil/alamat.json').filter(inYear)){
     if(r.TypeOfAddress==='NATIONAL')continue;
@@ -100,8 +115,8 @@ export function linksFor(pkg,year) {
       for(const r of rowsOf(entry))addPartner(label,r.TIN,r.Name,r.TaxBase,entry.path);
     }
   }
-  for(const entry of pkg.entries.filter(e=>e.cap?.sumber==='bplawan'||e.path.startsWith('bukti-potong-lawan/'))){
-    for(const r of rowsOf(entry))if(!year||String(r.__Y||periodYear(r.TaxPeriodCode))===year)addPartner('Pemotong',r.WitholderTin,r.WitholderName,r.TaxBase,entry.path);
+  for(const row of incomingWithholdingRows(pkg)){
+    if(!year||row.year===year)addPartner('Pemotong',row.id,row.name,row.base,row.path);
   }
   const organizers=rows.filter(r=>['Pihak terkait','Pemilik lokasi'].includes(r.Jenis));
   for(const kind of ['Pembeli','Pemasok','Pemotong']){
@@ -128,8 +143,12 @@ function sourceDialog(state,record) {
   for(const path of new Set(paths)){
     const entry=state.pkg.entries.find(e=>e.path===path);if(!entry)continue;
     const form=state.pkg.forms.find(f=>[...f.parts.values()].includes(entry));
-    body.append(button('Buka '+path,()=>showDialog(path,dataTable(rowsOf(entry),{wp,name:'Tabel sumber'}))));
-    if(form)body.append(button('Buka formulir '+form.type+' · '+form.period,()=>{
+    const label=sourceLabel(path);
+    body.append(button('Buka '+label,()=>showDialog(label,dataTable(rowsOf(entry),{
+      wp,name:'Tabel sumber',hiddenColumns:['RecordId','AggregateIdentifier','AggregateVersion','RelatedRecordId',
+        'CaseAggregateIdentifier','TaxpayerAggregateIdentifier','RelatedPersonRecordId','TransactionAggregateIdentifier']
+    }))));
+    if(form)body.append(button('Buka formulir '+(typeNames[form.type]||'SPT')+' · '+periodTitle(form.period),()=>{
       document.getElementById('dialog').close();state.go('spt','form-'+state.pkg.formNamespace+'-'+(state.pkg.forms.indexOf(form)+1));
     }));
   }
@@ -158,7 +177,7 @@ function yearChart(rows,year,onSelect) {
   const max=Math.max(...buckets.values());let lastLabel=-80;
   for(const [period,count] of values){
     const x=end===start?360:32+655*(position(period)-start)/(end-start);
-    const size=8+24*Math.sqrt(count/max),caption=period+' · '+count+' peristiwa';
+    const size=8+24*Math.sqrt(count/max),caption=periodTitle(period)+' · '+count+' peristiwa';
     const point=svg('g',{role:'button',tabindex:'0','aria-label':caption});
     const title=svg('title',{});title.textContent=caption;point.append(title);
     point.append(svg('line',{x1:x,y1:54,x2:x,y2:54-size,stroke:'currentColor'}),svg('circle',{cx:x,cy:54-size,r:6,fill:'var(--accent)'}));
@@ -214,7 +233,7 @@ export function renderAdvanced(target,state) {
     chart.replaceChildren(yearChart(available,byDate,p=>{byDate=p.slice(0,4);month=p.length===7?p:'';paint();}));
     const period=month||byDate;
     timeline.replaceChildren();
-    if(month)timeline.append(el('p','Peristiwa bulan '+month));
+    if(month)timeline.append(el('p','Peristiwa bulan '+periodTitle(month)));
     timeline.append(dataTable(available.filter(r=>!period||r.Tanggal.startsWith(period)),{wp,name:'Kronologi peristiwa',openRow:r=>sourceDialog(state,r)}));
   }
   target.append(card('Garis waktu WP',el('p','Lihat riwayat registrasi dan dokumen bersama pelaporan serta ketetapan tahun pajak terpilih. Pilih titik untuk menelusuri tahun atau bulan kejadian.','hint'),categoriesControl,periods,chart,timeline));

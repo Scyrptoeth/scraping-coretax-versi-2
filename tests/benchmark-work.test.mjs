@@ -8,9 +8,9 @@ import {indexPackage} from '../extension/analisis/model.js';
 import {benchmarkAnalysis,benchmarkSheet,kkaBenchmarkAppendix,validateBenchmark} from '../extension/analisis/benchmark-work.js';
 
 const wp={nama:'WP Fiktif',npwp:'0000000000000017'};
-function sample({sales=100000,profit=10000,tax=2000,partial=false,owner=wp.npwp,dup=false}={}){
+function sample({sales=100000,profit=10000,tax=2000,partial=false,owner=wp.npwp,dup=false,taxable,currency='IDR'}={}){
   const data={L1cFormData:{L1cTreeData:[['4020',sales],['4300',25000],['4500',12000]].map(([AccountCode,Amount])=>({Data:{AccountCode,Amount}})),
-    L1cTreeTotalRow:{Amount:profit}},MainFormData:{IncomeTaxInAYear:tax}};
+    L1cTreeTotalRow:{Amount:profit}},MainFormData:{IncomeTaxInAYear:tax,TaxableIncome:taxable,CurrencyCode:currency}};
   const entry={path:'spt/BADAN/2025/p01_b/induk.json',cap:{lengkap:!partial,konteks:{npwp:owner,bagian:'induk',
     spt:{recordId:'b',tahun:2025,pemb:1,jenis:'ICT_RCITR',masa:'01122025'}}},pages:[{Payload:{FormData:JSON.stringify(data)}}]};
   const registry={path:'profil/klu.json',pages:[{Payload:{Data:[{TradeClassificationCode:'25111',ValidFrom:'2024-01-01',IsMainEconomicCode:true}]}}]};
@@ -27,6 +27,28 @@ test('computes six ratios from the selected return, after-tax margin, and indepe
   assert.match(r.ratios[1]['Isian pembilang'],/TreeTotalRow.*IncomeTaxInAYear/);
   assert.ok(benchmarkSheet(pkg,'2025',list).rows.some(row=>row.includes('Asumsi fiktif')));
   assert.equal(benchmarkSheet(pkg,'2024'),null);
+});
+test('computes NPM tax differences on the same verified taxable base under Pasal 17 and 31E',()=>{
+  const pkg=sample({taxable:1500}),rate={taxRate:20,taxRateSource:'Asumsi gross-up fiktif'};
+  const ordinary=ref('NPM',12,{...rate,taxRegime:'ordinary'});
+  const facility=ref('NPM',12,{...rate,name:'Fasilitas',taxRegime:'facility',grossTurnover:9600000000,grossTurnoverSource:'Rekap omzet fiktif'});
+  const list=[ordinary,facility,{...ordinary,target:7,name:'Margin di bawah'}];
+  const get=(p=pkg,refs=list)=>benchmarkAnalysis(p,2025,refs).scenarios;
+  assert.deepEqual(get().map(row=>row['PPh tambahan simulasi (Rp)']),[1100,825,0]);
+  const [a,b]=get();
+  assert.deepEqual([a['PKP sumber (Rp)'],a['PKP simulasi dibulatkan (Rp)'],a['PPh pembanding sebelum simulasi (Rp)'],a['PPh pembanding setelah simulasi (Rp)']],[1500,6000,220,1320]);
+  assert.equal(b['Berkas dan isian PKP'],'spt/BADAN/2025/p01_b/induk.json · MainFormData.TaxableIncome');
+  const kka=kkaBenchmarkAppendix(pkg,2025,list);
+  assert.ok(kka.rows.some(row=>row[0]==='Fasilitas · NPM'&&row[2].includes('Pasal 31E · Rekap omzet fiktif')));
+  assert.ok(kka.workbook.rows.some(row=>row.includes(9600000000)&&row.includes(825)));
+  for(const p of [sample(),sample({taxable:1500,currency:'USD'})]){
+    assert.equal(get(p)[0]['PPh tambahan simulasi (Rp)'],null);
+    assert.match(get(p)[0].Keterangan,/PKP rupiah/);
+  }
+  pkg.forms[0].laterListed=true;
+  assert.equal(get()[0]['PPh tambahan simulasi (Rp)'],null);
+  assert.throws(()=>validateBenchmark([{...facility,grossTurnover:50000000001}]),/Rp50 miliar/);
+  assert.throws(()=>validateBenchmark([{...facility,grossTurnoverSource:''}]),/rujukannya/);
 });
 test('preserves explicit zero and losses, missing financial values, integrity and version limits',()=>{
   const zero=benchmarkAnalysis(sample({profit:-7000,tax:0}),2025,[ref('CTTOR',2)]);

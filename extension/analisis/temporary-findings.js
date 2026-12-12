@@ -1,6 +1,6 @@
 import {fiscalComparisons} from './fiscal-comparisons.js';
 export {fiscalComparisons} from './fiscal-comparisons.js';
-import {findingFromWorkRow,findingKey,findingsFor,reviewOptions,scopeDefaults,scopeOptions} from './findings.js';
+import {findingFromWorkRow,findingReview,findingsFor,reviewOptions,scopeDefaults,scopeOptions} from './findings.js';
 import {installmentComparison} from './temporary-findings-installments.js';
 import {companyAssessment} from './assessment-company.js';
 import {directCreditFindings} from './direct-finding-credits.js';
@@ -9,7 +9,6 @@ const columns = ['Indeks','Jenis pajak','Masa/Tahun','Pos atau objek','Menurut S
   'Pembanding otomatis','Menurut petugas','Koreksi berbukti','Selisih indikatif','Status','Sumber dan bukti','Keterangan'];
 const factsColumns = ['Jenis pajak','Masa/Tahun','Uraian','Potensi pokok (Rp)','Sumber dan bukti'];
 const finite = Number.isFinite;
-const active = (work, finding) => !work.dispositions?.[findingKey(finding)] || work.dispositions[findingKey(finding)] === reviewOptions[0];
 const money = n => new Intl.NumberFormat('id-ID',{maximumFractionDigits:8}).format(n);
 
 
@@ -46,6 +45,7 @@ function fiscalSummary(index,lines,year) {
 
 export function temporaryFindings(pkg,year,work,index,reports) {
   year=String(year);
+  const active=finding=>findingReview(work,finding,year)===reviewOptions[0];
   const workRows=work.rows??[],byLine=new Map(workRows.filter(r=>r.kkpLine).map(r=>[r.kkpLine,r]));
   const scope=work.scopes?.kkp??scopeDefaults.kkp;
   const automatic=fiscalComparisons(pkg,year,index);
@@ -60,7 +60,7 @@ export function temporaryFindings(pkg,year,work,index,reports) {
     const review=byLine.get(line.id),finding=review&&findingFromWorkRow(review,year);
     if(review)counts.tested++;else counts.untested++;
     if(!finite(line.amount)||line.partial)counts.unavailable++;
-    if(review&&(['Terjelaskan','Tidak relevan'].includes(review.review)||(finding&&!active(work,finding)))){counts.closed++;continue;}
+    if(review&&(['Terjelaskan','Tidak relevan'].includes(review.review)||(finding&&!active(finding)))){counts.closed++;continue;}
     if(review)validReviews.set(line.id,review);
     const possible=automatic.get(line.id)??(line.withoutReturn&&finite(line.prefill)&&!line.partial&&line.prefill!==line.amount
       ? {value:line.prefill,source:line.source,note:line.explanation||'Cocokkan pembanding dari paket dengan dokumen.'}:null);
@@ -100,12 +100,12 @@ export function temporaryFindings(pkg,year,work,index,reports) {
   const anchor=f=>f.formKey?'form/'+f.formKey:f.ledgerId?'ledger/'+f.ledgerId:null;
   const detailed=[...(reports?.tl.facts||[]),...(reports?.ti.facts||[])];
   const linked=new Set(detailed.map(anchor).filter(Boolean));
-  const closed=new Set(legacy.filter(f=>!active(work,f)).map(anchor).filter(Boolean));
-  const unmatched=legacy.filter(f=>!linked.has(anchor(f))&&active(work,f));
+  const closed=new Set(legacy.filter(f=>!active(f)).map(anchor).filter(Boolean));
+  const unmatched=legacy.filter(f=>!linked.has(anchor(f))&&active(f));
   // The older filing list uses the original due date even when a holiday or relief applies.
   const needsSourceReview=f=>Boolean(reports?.tl&&f.status==='berbukti'&&anchor(f));
   const observations=unmatched.filter(needsSourceReview);
-  const facts=[...detailed.filter(f=>!closed.has(anchor(f))&&active(work,f)),...unmatched.filter(f=>!needsSourceReview(f))];
+  const facts=[...detailed.filter(f=>!closed.has(anchor(f))&&active(f)),...unmatched.filter(f=>!needsSourceReview(f))];
   function section(title,findings){
     const columns=[...factsColumns],extended=findings.some(f=>f.sanctionAmount!=null||f.interest!=null);
     if(extended)columns.push('Sanksi atau bunga skenario (Rp)');

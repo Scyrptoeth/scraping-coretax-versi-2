@@ -1,5 +1,6 @@
 import {createCsv,createXlsx} from '../archive/table.js';
 import {compare, count, selectRows, serialize, worksheet} from './model.js';
+import {displayTableValue,fieldLabel,sourceText,userMessage} from './display-fields.js';
 import {outputFilename} from './preferences.js';
 
 export function el(tag, content, classes) {
@@ -41,7 +42,9 @@ export function download(blob,name) {
   setTimeout(()=>URL.revokeObjectURL(url),20000);
 }
 export function notice(message,error=false) {
-  const n=document.getElementById('status');n.textContent=message;n.hidden=!message;n.className=error?'notice error':'notice';
+  const n=document.getElementById('status');
+  n.textContent=message?(error?userMessage(message):sourceText(message)):'';
+  n.hidden=!message;n.className=error?'notice error':'notice';
 }
 export function showDialog(title,content) {
   const d=document.getElementById('dialog');document.getElementById('dialog-title').textContent=title;
@@ -51,51 +54,97 @@ export function exportSheets(sheets, filename, wp, contentsName) {
   const name=outputFilename(filename,'xlsx',wp);
   return createXlsx({sheets,contentsName}).then(blob=>download(blob,name)).catch(error=>notice('Excel gagal dibuat. '+error.message,true));
 }
-export function dataTable(rows, {name='Tabel',openRow,decorateRow,rowAction,printRows,compareText,filename='Tabel',empty='Tidak ada baris pada sumber ini.',formatNumber=count,incremental=false,csv=false,wp}={}) {
+export function dataTable(rows, {name='Tabel',openRow,decorateRow,rowAction,printRows,summarize,compareText,filename='Tabel',
+  empty='Tidak ada baris pada sumber ini.',formatNumber=count,incremental=false,csv=false,wp,
+  hiddenColumns=[],displayHeading=fieldLabel,displayCell,renderCell}={}) {
   const root=box('table-panel');
   if (!rows.length) {root.append(el('p',empty,'hint'));return root;}
-  const search=el('input');search.type='search';search.placeholder='Cari di tabel';search.setAttribute('aria-label','Cari di tabel '+name);
-  const area=box('scroll');const pager=box('pager'); const pageSize=incremental?200:50;
-  let index=0,order={key:'',dir:1,compareText},visible=rows;
-  const keys=[...new Set(rows.flatMap(Object.keys))];
-  const tools=box('toolbar',search,button('Excel bagian ini',()=>exportSheets([{name,rows:worksheet(selectRows(rows,search.value,order))}],filename,wp)));
+  const tableName=sourceText(name);
+  const search=el('input');search.type='search';search.placeholder='Cari di tabel';
+  search.setAttribute('aria-label','Cari di tabel '+tableName);
+  const area=box('scroll');area.tabIndex=0;area.setAttribute('role','region');area.setAttribute('aria-label','Area gulir '+tableName);
+  const pager=box('pager');const pageSize=incremental?200:50;
+  const summaryNotes=summarize?el('p',null,'hint table-summary-notes'):null;
+  const originals=new WeakMap(),projections=new WeakMap();
+  const hidden=new Set(hiddenColumns),headingsByKey=new Map(),usedHeadings=new Set();
+  for(const row of rows)for(const key of Object.keys(row)){
+    if(hidden.has(key)||headingsByKey.has(key))continue;
+    const base=displayHeading(key)??fieldLabel(key);
+    let title=base,number=1;
+    while(usedHeadings.has(title))title=base+' ('+(++number)+')';
+    headingsByKey.set(key,title);usedHeadings.add(title);
+  }
+  function project(row){
+    if(projections.has(row))return projections.get(row);
+    const cells=Object.fromEntries(Object.entries(row).filter(([key])=>!hidden.has(key)).map(([key,value])=>{
+      const caption=displayCell?.(key,value,row);
+      return [key,caption===undefined?displayTableValue(key,value):caption];
+    }));
+    projections.set(row,cells);originals.set(cells,row);return cells;
+  }
+  let index=0,order={key:'',dir:1,compareText},visible=rows,displayed;
+  function filteredOriginals(){
+    if(!search.value.trim()&&!order.key)return rows;
+    displayed??=rows.map(project);
+    return selectRows(displayed,search.value,order).map(row=>originals.get(row));
+  }
+  const tools=box('toolbar',search,button('Excel bagian ini',()=>exportSheets([{name,rows:worksheet(filteredOriginals())}],filename,wp)));
   if(printRows)tools.append(button('Cetak daftar ini (PDF)',()=>printRows(visible)));
   if(csv)tools.append(button('CSV',()=>{
-    const values=worksheet(selectRows(rows,search.value,order));
+    const values=worksheet(filteredOriginals());
     download(createCsv(values),outputFilename(filename,'csv',wp));
   }));
   root.append(tools,area,pager);
+  if(summaryNotes)root.append(summaryNotes);
   function appendRows(body,from,to) {
     const fragment=document.createDocumentFragment();
-    for(const row of visible.slice(from,to)){
-      const tr=el('tr');
-      if(rowAction){const cell=el('td');cell.append(rowAction.control(row));tr.append(cell);}
-      if(openRow){const cell=el('td');cell.append(button('Buka',()=>openRow(row)));tr.append(cell);}
-      for(const key of keys){
+    for(const original of visible.slice(from,to)){
+      const tr=el('tr'),row=project(original);
+      if(rowAction){const cell=el('td');cell.append(rowAction.control(original));tr.append(cell);}
+      if(openRow){const cell=el('td');cell.append(button('Buka',()=>openRow(original)));tr.append(cell);}
+      for(const key of headingsByKey.keys()){
         const td=el('td');const value=row[key];const txt=typeof value==='number'?formatNumber(value):(serialize(value)||'—');
-        if(txt.length>60){
-          const b=button(txt.slice(0,50)+'…',()=>showDialog(key,el('pre',txt)));b.title='Lihat nilai lengkap';td.append(b);
-        }else td.textContent=txt;
+        const control=renderCell?.(key,txt,original);
+        if(control)td.append(control);
+        else if(txt.length>60||txt.includes('\n'))td.append(el('span',txt,'table-value-text'));
+        else td.textContent=txt;
         tr.append(td);
       }
-      decorateRow?.(tr,row);
+      decorateRow?.(tr,original);
       fragment.append(tr);
     }
     body.append(fragment);
   }
+  function appendSummary(table){
+    const {values,notes}=summarize(visible);
+    summaryNotes.textContent=notes.join(' ');
+    summaryNotes.hidden=!notes.length;
+    if(!values.size)return;
+    const foot=el('tfoot',null,'table-summary'),label=el('tr'),amounts=el('tr');
+    const title=el('th');
+    title.append(el('span','Subtotal · '+count(visible.length)+' baris'));
+    title.colSpan=headingsByKey.size+Number(Boolean(rowAction))+Number(Boolean(openRow));
+    label.append(title);
+    if(rowAction)amounts.append(el('td'));
+    if(openRow)amounts.append(el('td'));
+    for(const key of headingsByKey.keys())amounts.append(el('td',values.has(key)?formatNumber(values.get(key)):''));
+    foot.append(label,amounts);table.append(foot);
+  }
   function render() {
-    visible=selectRows(rows,search.value,order);
+    visible=filteredOriginals();
     const last=Math.max(0,Math.ceil(visible.length/pageSize)-1);index=Math.min(index,last);
-    const table=el('table');table.setAttribute('aria-label',name);const headings=el('tr');const head=el('thead');const body=el('tbody');
+    const table=el('table');table.setAttribute('aria-label',tableName);const headings=el('tr');const head=el('thead');const body=el('tbody');
     if(rowAction)headings.append(el('th',rowAction.title));
     if(openRow)headings.append(el('th','Rincian'));
-    for(const key of keys){
+    for(const [key,title] of headingsByKey){
       const th=el('th');th.scope='col';th.setAttribute('aria-sort',order.key===key?(order.dir===1?'ascending':'descending'):'none');
-      th.append(button(key+(order.key===key?(order.dir===1?' ↑':' ↓'):''),()=>{order={...order,key,dir:order.key===key?-order.dir:1};index=0;render();},''));headings.append(th);
+      th.append(button(title+(order.key===key?(order.dir===1?' ↑':' ↓'):''),()=>{order={...order,key,dir:order.key===key?-order.dir:1};index=0;render();},''));headings.append(th);
     }
     head.append(headings);
     appendRows(body,index*pageSize,(index+1)*pageSize);
-    table.append(head,body);area.replaceChildren(table);
+    table.append(head,body);
+    if(summarize)appendSummary(table);
+    area.replaceChildren(table);
     if(incremental){
       let shown=Math.min(pageSize,visible.length);
       const progress=el('small');progress.setAttribute('role','status');

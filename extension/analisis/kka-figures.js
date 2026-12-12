@@ -2,11 +2,11 @@ import {normalizeId} from '../app-data.js';
 import {inPeriod,periodOf,rangeIsValid} from '../app-spt-plan.js';
 import {ledgerCancellation} from '../ledger-status.js';
 import {company,documentState,months} from './indicative-source.js';
-import {ledgerAnalysisRow} from './ledger-table.js';
+import {displayedLedgerId,ledgerAnalysisRow} from './ledger-table.js';
 import {periodFields,rowsOf,sptDay} from './model.js';
 import {annualRatios,measures} from './peer-analysis.js';
 import {listedReturns,revisionProblem,sourceProblem,usesOtherCurrency} from './return-source.js';
-import {ledgerRowsEvidence,ledgerPageCountProven} from './temporary-findings-installments.js';
+import {homeLedgerCovered,ledgerRowsEvidence,ledgerPageCountProven} from './temporary-findings-installments.js';
 import {sourceAmount} from './withholding-forms.js';
 
 const amount=sourceAmount;
@@ -45,12 +45,8 @@ function annualSource(pkg,year) {
     const found=codes.filter(c=>f?.accounts.has(c));
     return source('L1 akun '+(found.join(' + ')||codes.join(' + ')),sum(found.map(c=>amount(f.accounts.get(c).Amount))));
   };
-  const liabilities=f?.liabilities||{};
-  const debts=['AC2102','AC2103'].filter(k=>Object.hasOwn(liabilities,k));
   values.fiscal=source('MainFormData.FiscalNetIncomeAfterTax',f?.main.FiscalNetIncomeAfterTax);
   values.cash=source('L1 aset AC1101',f?.assets.AC1101);
-  values.fixed=source('L1 aset tidak lancar AC1699',f?.assets.AC1699);
-  values.payables=source('L1 utang usaha '+debts.join(' + '),sum(debts.map(key=>amount(liabilities[key]))));
   values.purchases=account('5001');
   values.depreciation=account('5314');
   values.derDeclared=source('L11BFormData.DebtToEquityRatio',f?.body.L11BFormData?.DebtToEquityRatio);
@@ -73,14 +69,19 @@ function sourceSeries(take,selector,code){
   return measure(selector(complete),source);
 }
 
+function payrollRecipient(row){
+  const id=normalizeId(row.TIN??row['NIK/NPWP']);
+  return id&&!/^0+$/.test(id)?id:null;
+}
+
 function recipientCount(sources){
   const ids=new Set();
   for(const s of sources)for(const row of s.rows){
-    const id=normalizeId(row.TIN);
-    if(!id||/^0+$/.test(id))return null;
+    const id=payrollRecipient(row);
+    if(!id)return null;
     ids.add(id);
   }
-  return ids.size;
+  return ids.size===0&&sources.some(s=>s.excludedAmendments)?null:ids.size;
 }
 
 function coveredSeries(months,selector,basis){
@@ -94,27 +95,32 @@ function coveredSeries(months,selector,basis){
 }
 
 function payrollFigures(pkg,year){
-  const parents=months(pkg,year,'PPH2126','induk'),parts=months(pkg,year,'PPH2126','l1a');
+  const parents=months(pkg,year,'PPH2126','induk');
+  const slipMonths=part=>months(pkg,year,'PPH2126',part,{allowWithholdingDisplay:true});
+  const parts=slipMonths('l1a');
   const decemberA1=parts[11]?.rows.length===0;
   let basis='L1A';
   if(decemberA1){
-    basis+=' · L1A Desember terverifikasi kosong pada '+parts[11].path+'. L1B A1 dipakai untuk Desember dengan mengecualikan bukti berstatus AMENDMENT.';
-    parts[11]=months(pkg,year,'PPH2126','l1b-a1')[11];
+    basis+=' · L1A Desember terverifikasi kosong pada '+parts[11].path+'. L1B A1 dipakai untuk Desember dengan mengecualikan bukti berstatus pembetulan.';
+    parts[11]=slipMonths('l1b-a1')[11];
   }
   const slips=parts.map((part,i)=>{
     if(!part)return null;
     const rows=[];
+    let excludedAmendments=0;
     for(const r of part.rows){
-      const status=String(r.Status??'').trim().toUpperCase(),state=documentState(r);
-      if(state==='omit'||(i===11&&decemberA1&&status==='AMENDMENT'))continue;
+      const shown=String(part.displayed?r.STATUS??'':r.Status??'').trim().toUpperCase();
+      const status=part.displayed&&shown==='PEMBETULAN'?'AMENDMENT':shown,state=documentState(r);
+      if(state==='omit')continue;
+      if(i===11&&decemberA1&&status==='AMENDMENT'){excludedAmendments++;continue;}
       if(state!=='active')return null;
       // L1A contains the slips attached to this revision, including AMENDMENT.
       const byStatus=status==='AMENDMENT'?'active':documentState({DocumentStatus:status});
       if(byStatus==='omit')continue;
-      if(byStatus!=='active'||usesOtherCurrency(r))return null;
+      if(byStatus!=='active'||usesOtherCurrency(r)||part.displayed&&(!status||!payrollRecipient(r)))return null;
       rows.push(r);
     }
-    return {path:part.path,rows};
+    return {path:part.path,rows,displayed:part.displayed,excludedAmendments};
   });
   const gross=parents.map((parent,i)=>{
     if(!parent)return null;
@@ -122,10 +128,13 @@ function payrollFigures(pkg,year){
     if(blocks.length)return {path:parent.path+' · '+blocks.map(k=>k+'.GrossIncome').join(' + '),
       value:sum(blocks.map(k=>amount(body[k].GrossIncome)))};
     const part=slips[i];
-    if(!part)return null;
+    if(!part||part.displayed)return null;
     return {path:part.path+' · GrossIncome',value:part.rows.length?sum(part.rows.map(r=>amount(r.GrossIncome))):0};
   });
-  return {people:coveredSeries(slips,recipientCount,'TIN unik lintas masa · '+basis),
+  const displayNote=parts.some(part=>part?.displayed)?' · Cuplikan tabel dengan bukti pembacaan utuh.':'';
+  const excluded=slips[11]?.excludedAmendments;
+  const exclusionNote=excluded?' · '+excluded+' baris pembetulan dikecualikan dari L1B A1 Desember.':'';
+  return {people:coveredSeries(slips,recipientCount,'NIK atau NPWP unik lintas masa · '+basis+exclusionNote+displayNote),
     salaries:coveredSeries(gross,items=>sum(items.map(s=>s.value)),'GrossIncome langsung pada induk atau bruto bukti pada '+basis)};
 }
 
@@ -178,38 +187,49 @@ function paymentDay(raw,fromPosting){
   return sptDay(match[1]+'-'+match[2].padStart(2,'0')+'-'+match[3].padStart(2,'0'));
 }
 
-const displayedId=value=>typeof value==='string'&&/[^\s–—-]/.test(value)?value.trim():'';
+const ledgerPath=/^bukubesar\/(\d{4})-(0[1-9]|1[0-2]|setahun|(?:0[1-9]|1[0-2])(?:0[1-9]|1[0-2])\d{4})\.json$/;
+
+function ledgerWindowMonths(cutoff,end){
+  const day=new Date(cutoff),last=new Date(end+'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate()+1);day.setUTCDate(1);
+  const months=[];
+  for(;day<=last;day.setUTCMonth(day.getUTCMonth()+1))months.push(day.toISOString().slice(0,7));
+  return months;
+}
 
 function recentDeposits(pkg) {
   const owner=normalizeId(pkg.manifest.wp?.npwp),end=sptDay(pkg.manifest.dibuat);
-  const ledger=pkg.entries.filter(e=>/^bukubesar\/\d{4}-(?:0[1-9]|1[0-2]|setahun)\.json$/.test(e.path));
-  const ref='Buku besar bulanan dan tahunan · Payment aktif · Amount · tanggal transaksi (TransactionDate), atau tanggal buku (PostingDate) jika tanggal transaksi kosong';
+  const ledger=pkg.entries.filter(e=>ledgerPath.test(e.path));
+  const ref='Buku besar bulanan, tahunan, dan masa khusus yang tersimpan · Payment aktif · Amount · tanggal transaksi (TransactionDate), atau tanggal buku (PostingDate) jika tanggal transaksi kosong';
   if(!owner||/^0+$/.test(owner)||pkg.report?.valid===false||!end||!ledger.length)return measure(null,ref);
   const cutoff=new Date(end+'T00:00:00Z');
   cutoff.setUTCDate(cutoff.getUTCDate()-365);
   const begin=cutoff.toISOString().slice(0,10),basis=ref+' · sesudah '+begin+' sampai '+end+' · '+ledger.length+' berkas';
   const failed=new Set((pkg.manifest.gagal||[]).map(f=>String(f?.path??f).replace(/^data\//,'')).filter(p=>p.startsWith('bukubesar/')));
-  const seen=new Map(),visible=new Map(),nativePeriods=new Set(),paths=new Set(),aggregates=new Set();
-  let relevantSource=false,completeFiles=0;
+  const seen=new Map(),visible=new Map(),nativePeriods=new Set(),sources=new Set(),aggregates=new Set(),completeMonths=new Set();
+  let relevantSource=false,completeFiles=0,withDisplayed=false;
   for(const e of ledger){
-    const [,year,month]=/^bukubesar\/(\d{4})-(.+)\.json$/.exec(e.path);
-    const code=(month==='setahun'?'0112':month+month)+year;
-    if(paths.has(e.path))return measure(null,basis+' · Berkas periode yang sama muncul dua kali.');
-    paths.add(e.path);
+    const [,year,slot]=ledgerPath.exec(e.path),month=slot.length===2?slot:null;
+    const code=slot.length===8?slot:(month?month+month:'0112')+year;
+    if(code.slice(4)!==year||slot.length===8&&(code==='0112'+year||code.slice(0,2)>=code.slice(2,4)))
+      return measure(null,basis+' · Kode masa khusus tidak cocok dengan nama berkas.');
+    if(sources.has(code))return measure(null,basis+' · Berkas periode yang sama muncul dua kali.');
+    sources.add(code);
     if(failed.has(e.path))continue;
-    const evidence=ledgerRowsEvidence(pkg,e,owner,year,month==='setahun'?null:month,code);
+    const evidence=ledgerRowsEvidence(pkg,e,owner,year,month,code);
     if(!evidence||usesOtherCurrency(e.cap,e.cap.konteks,...evidence.pages))
       return measure(null,basis+' · Identitas, cakupan, mata uang, atau isi sumber belum dapat diverifikasi.');
-    const first=year+'-'+(month==='setahun'?'01':month),last=year+'-'+(month==='setahun'?'12':month);
+    const first=year+'-'+code.slice(0,2),last=year+'-'+code.slice(2,4);
     if(first<=end.slice(0,7)&&last>=begin.slice(0,7))relevantSource=true;
     const aggregate=e.cap.payload?.TaxpayerAggregateIdentifier;
     if(aggregate)aggregates.add(aggregate);
     const fileIds=new Set();
-    let overlaps=false;
+    let overlaps=false,displayed=e.cap.halamanSumber?.some(h=>h?.pencocokan?.dariBeranda)??false;
     for(const raw of rowsOf(e)){
-      const r=ledgerAnalysisRow(raw);
-      if(!r||typeof r!=='object'||[r.TaxpayerTIN,r.TaxpayerTin,r.TIN,r.NPWP].filter(present).some(id=>normalizeId(id)!==owner))
+      const r=raw&&typeof raw==='object'?ledgerAnalysisRow(raw):null;
+      if(!r||[r.TaxpayerTIN,r.TaxpayerTin,r.TIN,r.NPWP].filter(present).some(id=>normalizeId(id)!==owner))
         return measure(null,basis+' · Identitas pada baris buku besar belum dapat dipasangkan.');
+      displayed||=r!==raw;
       if(r.TaxpayerAggregateIdentifier)aggregates.add(r.TaxpayerAggregateIdentifier);
       if(r.RecordId){if(fileIds.has(r.RecordId))overlaps=true;fileIds.add(r.RecordId);}
       if(!r.AccountingTypeCode&&r.IsCancelled!==true)return measure(null,basis);
@@ -219,11 +239,10 @@ function recentDeposits(pkg) {
       if(typeof r.IsCancelled!=='boolean'||!Number.isSafeInteger(v)||v<0||usesOtherCurrency(r))
         return measure(null,basis+' · Nomor transaksi, status aktif, atau nilai pembayaran belum dapat diverifikasi.');
       const period=String(r.PeriodCode??'');
-      if(!/^(?:0[1-9]|1[0-2])(?:0[1-9]|1[0-2])\d{4}$/.test(period)||period.slice(-4)!==year||month!=='setahun'&&period!==code)return measure(null,basis);
+      if(!/^(?:0[1-9]|1[0-2])(?:0[1-9]|1[0-2])\d{4}$/.test(period)||period.slice(-4)!==year||slot!=='setahun'&&period!==code)return measure(null,basis);
       if(!r.RecordId){
-        // Exclusive period scopes and two visible references support a subtotal of observed rows.
-        const transaction=displayedId(r['Nomor Transaksi']),reference=displayedId(r.Referensi);
-        const key=JSON.stringify([period,transaction,reference]);
+        const transaction=displayedLedgerId(r['Nomor Transaksi']),reference=displayedLedgerId(r.Referensi);
+        const key=JSON.stringify([transaction,reference]);
         const status=ledgerCancellation(raw);
         if(r===raw||period!==code||!transaction||!reference||visible.has(key)||status!==(r.IsCancelled?'cancelled':'active'))
           return measure(null,basis+' · Baris pembayaran pada tabel tampilan belum dapat dibedakan atau dicocokkan dengan masanya.');
@@ -239,7 +258,11 @@ function recentDeposits(pkg) {
       const s=h?.pemilihanBukuBesar;
       return s&&(s.filterLainPadaSumber!==false||s.konflikStatus>0||!['aktif','tanpa-filter-pembatalan'].includes(s.filterPembatalanSumber));
     });
-    if(!filtered&&!overlaps&&ledgerPageCountProven(e,evidence.size))completeFiles++;
+    withDisplayed||=displayed;
+    if(!filtered&&!overlaps&&ledgerPageCountProven(e,evidence.size)&&(!displayed||homeLedgerCovered(e,owner,code,evidence.size))){
+      completeFiles++;
+      if(month)completeMonths.add(first);
+    }
   }
   if([...visible.values()].some(r=>nativePeriods.has(r.period)))
     return measure(null,basis+' · Sumber tampilan dan sumber dengan ID rekaman memuat masa yang sama.');
@@ -252,13 +275,18 @@ function recentDeposits(pkg) {
   const count=included.length?
     included.length+' baris pembayaran dari kolom tampilan'+(included.length<inWindow.length?' dan '+(inWindow.length-included.length)+' transaksi dengan ID rekaman':''):
     inWindow.length+' transaksi pembayaran unik';
+  const expected=withDisplayed?ledgerWindowMonths(cutoff,end):[];
+  const unconfirmed=expected.filter(month=>!completeMonths.has(month));
+  const confirmed=completeFiles===ledger.length&&!failed.size&&!unconfirmed.length;
   const checked=basis+' · '+completeFiles+'/'+ledger.length+' berkas dengan jumlah baris terverifikasi · '+count+
     ' ('+inWindow.filter(r=>r.fromPosting).length+' memakai tanggal buku)'+(failed.size?' · '+failed.size+' berkas gagal':'')+
     (undated?' · Tanggal '+undated+' pembayaran aktif belum dapat dipastikan.':'')+
+    (expected.length?' · '+(expected.length-unconfirmed.length)+' dari '+expected.length+' bulan kalender terkonfirmasi'+
+      (unconfirmed.length?' · Bulan belum terkonfirmasi '+unconfirmed.join(', '):''):'')+
     (sourceFiles.length?' · Berkas baris tampilan '+sourceFiles.join(', '):'');
   if((!relevantSource&&!inWindow.length)||aggregates.size>1||!Number.isSafeInteger(total))return measure(null,checked);
-  if(completeFiles===ledger.length&&!failed.size&&!undated&&!visible.size)return measure(total,checked);
-  return {...measure(null,checked+(completeFiles===ledger.length&&!failed.size&&!visible.size?'':' · Kelengkapan halaman atau cakupan baris belum terbukti.')),
+  if(confirmed&&!undated)return measure(total,checked);
+  return {...measure(null,checked+(confirmed?'':' · Kelengkapan halaman atau cakupan baris belum terbukti.')),
     ...(inWindow.length&&{observed:measure(total,checked+' · Hanya transaksi aktif yang tersimpan dan dapat dipasangkan.')})};
 }
 

@@ -1,4 +1,7 @@
 import {normalizeId} from '../app-data.js';
+import {observedSptFailures} from '../app-spt-plan.js';
+import {completeView} from '../app-spt-snapshots.js';
+import {vatSnapshot} from './vat-snapshot.js';
 
 const parts=['induk','a1','a2','b1','b2','b3','c','c-total'];
 const names={induk:'Induk',a1:'A1',a2:'A2',b1:'B1',b2:'B2',b3:'B3',c:'C','c-total':'Total C'};
@@ -9,18 +12,29 @@ const matches=(values,expected)=>values.filter(v=>v!==undefined&&v!==null&&v!=='
 const nonempty=v=>object(v)&&Object.keys(v).length>0;
 const footerFields=['TaxBase','OtherTaxBase','VAT','STLG'];
 
-function identity(entry,form,npwp,part){
+function scopedEntry(entry,form,npwp,part){
   const cap=entry.cap||{},ctx=cap.konteks||{},spt=ctx.spt||{},query=cap.payload||{};
   const [y,m]=form.period.split('-'),taxPeriod=m+m+y;
   const expectedKind=part==='induk'?'induk':part==='c-total'?'footer':'grid';
   const ids=[ctx.npwp,spt.npwp].filter(v=>v!=null&&v!=='');
   const owner=normalizeId(String(npwp??''));
   const recordIds=[spt.recordId,query.ReturnSheetRecordId,query.RecordId].filter(v=>v!=null&&v!=='');
-  if(!owner||!ids.length||!ids.every(v=>normalizeId(String(v))===owner)||!recordIds.length||!matches(recordIds,form.id)||
+  if(!owner||!ids.length||!ids.every(v=>normalizeId(String(v))===owner)||!matches(recordIds,form.id)||
     !matches([spt.jenis],'VAT_VATR')||!matches([spt.tahun],y)||!matches([spt.pemb],form.version)||
     (spt.masa!==taxPeriod&&spt.masa!==form.period)||spt.jenis!=='VAT_VATR'||spt.pemb==null||
-    ctx.bagian!==part||ctx.jenisBagian!==expectedKind||entry.path!==form.key+'/'+part+'.json')return false;
-  return true;
+    ctx.bagian!==part||ctx.jenisBagian!==expectedKind||entry.path!==form.key+'/'+part+'.json')return null;
+  return {native:recordIds.length>0,receipt:ctx.cuplikanTampilan===true?spt.nomor:''};
+}
+function formFailures(form,pkg,owner){
+  if(pkg.report?.valid!==true)return new Map();
+  const scoped=[...form.parts].map(([part,entry])=>scopedEntry(entry,form,owner,part)).filter(Boolean);
+  const native=scoped.some(entry=>entry.native);
+  const receipts=new Set(scoped.map(entry=>entry.receipt).filter(Boolean));
+  const receipt=receipts.size===1?[...receipts][0]:'';
+  if(!native&&(!receipt||!/^cuplikan-[a-f0-9]{64}$/.test(form.id)))return new Map();
+  const doc={type:'VAT_VATR',period:form.period,revision:form.version,recordId:native?form.id:'',receipt};
+  const versions=new Map([[JSON.stringify([doc.type,doc.period,doc.revision]),doc]]);
+  return new Map([...observedSptFailures(pkg.entries||[],owner,versions).values()].map(failure=>[failure.part,failure]));
 }
 function declaredCount(v){
   return typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
@@ -71,6 +85,8 @@ function objectStatus(part,pages,c){
 export function vatCoverage(form,pkg){
   if(form.type!=='PPN')return null;
   const checked=[],failed=new Map(),manifest=pkg.manifest||{};
+  const owner=normalizeId(String(manifest.wp?.npwp??''));
+  const observed=formFailures(form,pkg,owner);
   for(const f of Array.isArray(manifest.gagal)?manifest.gagal:[]){
     if(typeof f?.path==='string')failed.set(f.path.replace(/^data\//,''),f);
   }
@@ -81,9 +97,19 @@ export function vatCoverage(form,pkg){
     checked.push(row);
     if(!entry){
       if(failure){row.Status='Gagal';row.Keterangan='Manifest mencatat permintaan gagal untuk bagian dan versi ini.';}
+      else if(observed.has(part)){
+        const {reason,source}=observed.get(part);
+        row.Status='Gagal';
+        row.Keterangan=(reason||'Bagian ini sudah dicoba dan gagal dibaca.')+' · '+source;
+      }
       continue;
     }
-    if(!identity(entry,form,manifest.wp?.npwp,part)){
+    const visible=part==='induk'&&pkg.report?.valid!==false?vatSnapshot(form,manifest.wp):[];
+    if(visible.length){
+      row.Status=partial;row.Keterangan=visible.length+' angka terbaca dengan labelnya pada cuplikan induk.';
+      continue;
+    }
+    if(!scopedEntry(entry,form,owner,part)?.native){
       row.Status=partial;row.Keterangan='Identitas WP, rekaman SPT, masa, pembetulan atau bagian belum cocok.';continue;
     }
     const cap=entry.cap||{},all=entry.pages||[],success=all.filter(p=>p&&p.IsSuccessful!==false&&!(Array.isArray(p.Errors)&&p.Errors.length));
@@ -92,12 +118,18 @@ export function vatCoverage(form,pkg){
     const payloads=success.map(p=>Object.hasOwn(p,'Payload')?p.Payload:p);
     const reason=part==='induk'||part==='c-total'?objectStatus(part,payloads,checked.find(r=>r.Bagian==='C')):gridStatus(entry,payloads,row);
     [row.Status,row.Keterangan]=reason;
+    const displayed=part!=='induk'&&completeView(entry);
+    if(displayed && row.Status==='Kosong terverifikasi' && part!=='c-total')
+      row.Keterangan='Tampilan tabel mengonfirmasi nol baris untuk lampiran ini.';
+    if(displayed && row.Status==='Lengkap' && part==='c-total')
+      row.Keterangan='Empat nominal berlabel terbaca pada rekap Lampiran C.';
     const notices=[];
     if(pkg.report?.valid===false)notices.push('Integritas paket perlu diperiksa.');
     if(failure||success.length!==all.length)notices.push('Ada permintaan atau halaman gagal.');
-    if(cap.lengkap!==true)notices.push('Sumber belum menyatakan pengambilan lengkap.');
+    if(part!=='induk'&&cap.konteks.cuplikanTampilan===true&&!displayed)notices.push('Cakupan tampilan belum terkonfirmasi.');
+    if(cap.lengkap!==true&&!displayed)notices.push('Sumber belum menyatakan pengambilan lengkap.');
     if(cap.halaman!==all.length)notices.push('Jumlah halaman belum terverifikasi pada metadata.');
-    if(success.some(p=>p.IsSuccessful!==true))notices.push('Respons belum menyatakan hasil berhasil.');
+    if(!displayed&&success.some(p=>p.IsSuccessful!==true))notices.push('Respons belum menyatakan hasil berhasil.');
     if(cap.payload?.Filters?.length||Number(cap.payload?.First)>0)notices.push('Permintaan sumber dibatasi filter atau dimulai setelah baris pertama.');
     if(notices.length){
       row.Status=partial;

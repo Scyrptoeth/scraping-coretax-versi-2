@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {home,launchHomeFixture} from './scraper-home-fixture.mjs';
+import {home,list,launchHomeFixture} from './scraper-home-fixture.mjs';
 
 const badge = '<button class="tw-profilebtn-wide" title="Profil akun"><span class="tw-profile-text">'+
   '<span class="tw-profile-npwp">AKUN-UJI-A</span><span class="tw-profile-name">Petugas Simulasi</span></span>'+
@@ -16,7 +16,7 @@ try {
     const {readHomeAccount,watchHomeAccount} = await import('./app-home-session.js');
     const [tab] = await chrome.tabs.query({url:home});
     const state={calls:0};
-    const ext={scripting:{executeScript:request=>{state.calls++;return chrome.scripting.executeScript(request);}}};
+    const ext={tabs:chrome.tabs,scripting:{executeScript:request=>{state.calls++;return chrome.scripting.executeScript(request);}}};
     state.read=()=>readHomeAccount(ext,tab.id);
     state.watch=expectedFingerprint=>watchHomeAccount({ext,homeTabId:tab.id,expectedFingerprint});
     const session=await state.watch();
@@ -66,5 +66,32 @@ try {
     el.after(duplicate);
   });
   await assert.rejects(check,/lebih dari satu akun/);
+  await source.reload();
+  assert.equal(await resume(baseline.badge.fingerprint),baseline.name);
+  const substitute=await ctx.newPage();
+  await substitute.goto(home);
+  await source.goto(list);
+  await check();
+  const pinned=await app.evaluate(()=>testSession.session.homeTabId);
+  assert.ok(Number.isInteger(pinned));
+  const browserTab=await app.evaluate(async id=>(await chrome.tabs.get(id)).url,pinned);
+  assert.equal(browserTab,home);
+  await substitute.locator('.tw-profile-imp-chip').evaluate(el=>el.textContent='Peran tidak cocok');
+  await assert.rejects(check,/Akun atau peran Coretax telah berubah/);
+  await source.goto(home);
+  await source.locator('.tw-profile-imp-chip').evaluate(el=>el.textContent='Peran tidak cocok');
+  await substitute.locator('.tw-profile-imp-chip').evaluate(el=>el.textContent='Definitif');
+  await assert.rejects(()=>resume(baseline.badge.fingerprint),/Akun atau peran Coretax telah berubah/);
+  await source.reload();
+  await app.evaluate(async({home,fingerprint})=>{
+    const {watchHomeAccount}=await import('./app-home-session.js');
+    const homeTab=(await chrome.tabs.query({url:home})).find(tab=>tab.id!==testSession.session.homeTabId);
+    self.singleTabSession=await watchHomeAccount({ext:chrome,homeTabId:homeTab.id,expectedFingerprint:fingerprint,singleTab:true});
+  },{home,fingerprint:baseline.badge.fingerprint});
+  const singleCheck=()=>app.evaluate(()=>singleTabSession.checkpoint(true));
+  await source.goto(list);
+  await singleCheck();
+  await source.locator('body').evaluate((body,html)=>body.insertAdjacentHTML('beforeend',html),badge.replace('Definitif','Peran lain'));
+  await assert.rejects(singleCheck,/Akun atau peran Coretax telah berubah/);
   console.log('Nama akun terbaca. Perubahan akun atau peran dan identitas ganda terdeteksi. Lanjutan memeriksa sidik akun awal. Sumber tanpa nama mendukung pengisian manual.');
 } finally { await close(); }

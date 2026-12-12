@@ -1,8 +1,8 @@
-import {companyEndPeriod,creditArticle,lastCompanyReturn,receivedWithholding} from './assessment-company.js';
+import {companyEndPeriod,creditArticle,lastCompanyReturn,receivedWithholdingEvidence} from './assessment-company.js';
 import {checkedCompanyEntry,checkedCompanyTable} from './kkp-company-annexes.js';
 import {rowsOf} from './model.js';
 import {usesOtherCurrency} from './return-source.js';
-import {ledgerPayments} from './temporary-findings-installments.js';
+import {ledgerPaymentEvidence,ledgerPayments} from './temporary-findings-installments.js';
 
 const valid=Number.isSafeInteger;
 const money=n=>Number.isSafeInteger(n)&&n>=0;
@@ -33,6 +33,10 @@ export function directCreditFindings(pkg,year){
   const assessment={reportedBalance:null,creditDifference:null,period:null,source:'',ready:false,reason:''};
   const result={table,facts,notes,assessment,scenario:null};
   const data=lastCompanyReturn(pkg,String(year));
+  const p25Evidence=ledgerPaymentEvidence(pkg,year,'411126'),p25=p25Evidence?.completeMonths===12?p25Evidence:null;
+  if(p25Evidence?.value!=null&&(!data||!p25))table.rows.push(['B',p25?'Angsuran PPh Pasal 25 yang terbaca':'Subtotal angsuran PPh Pasal 25 yang terbaca',
+    null,p25Evidence.value,null,null,p25Evidence.source,p25Evidence.count+' pembayaran aktif KAP 411126 KJS 100. '+
+    p25Evidence.observedMonths+' dari 12 masa terbaca dan '+p25Evidence.completeMonths+' dari 12 masa terkonfirmasi lengkap.']);
   if(!data){assessment.reason='Induk PPh Badan dan pembetulan terakhir belum dapat dipastikan.';return result;}
   const {f,main,env,body,source}=data;
   assessment.source=source.path;
@@ -49,7 +53,8 @@ export function directCreditFindings(pkg,year){
     !String(main.AccountingPeriodStart||'').startsWith(year+'-01-')){
     assessment.reason='Periode pembukuan Januari–Desember belum cocok dengan periode bukti potong dan buku besar.';notes.push(assessment.reason);return result;
   }
-  const slips=receivedWithholding(pkg,year),imports=ledgerPayments(pkg,year,'411123'),p25=ledgerPayments(pkg,year,'411126');
+  const captured=receivedWithholdingEvidence(pkg,year),slips=captured?.complete?captured:null;
+  const imports=ledgerPayments(pkg,year,'411123');
   const combined=money(main.TotalIncomeTaxOverseas)?main.TotalIncomeTaxOverseas:null;
   const declared25=money(main.InstallmentOfIncome)?main.InstallmentOfIncome:null;
   const domestic=domesticCredit(pkg,f);
@@ -69,6 +74,9 @@ export function directCreditFindings(pkg,year){
       domestic?domestic.value:combined,observed,sameCredit,domestic?null:diff(combined,observed),sources,message]);
     if(sameCredit!==null&&sameCredit!==0)fact('domestic-credits','Selisih Rp'+sameCredit.toLocaleString('id-ID')+' antara rincian kredit PPh 22/23 dan bukti yang teramati. Periksa pemanfaatan kredit.',sources);
   }
+  if(captured&&(!captured.complete||observed===null))table.rows.push(['B','Bukti PPh 22/23 yang terbaca dari laporan BPPU',null,captured.amount,null,null,captured.path,
+    captured.complete?'Cakupan laporan terkonfirmasi. Jumlah berasal dari '+captured.count+' bukti aktif pada laporan ini.':
+      'Cakupan laporan belum terkonfirmasi. '+(captured.count?captured.count+' bukti aktif membentuk subtotal pada baris ini.':'Belum ada bukti aktif yang dapat dijumlahkan.')]);
   if(declared25!==null||p25){
     const path=[source.path+' · InstallmentOfIncome',p25?.source].filter(Boolean).join(' · ');
     table.rows.push(['B','Angsuran PPh Pasal 25',declared25,p25?.value??null,installments,null,path,

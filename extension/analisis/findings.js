@@ -15,12 +15,12 @@ import {kkaPartnersTable} from './kka-partners.js';
 import {kkaLegacyKey,kkaPotentials,kkaPrincipalTotals} from './kka-potentials.js';
 import {buildIndex} from './kkp-index.js';
 import {rateSourceLabel} from './rate-updates.js';
+import {analysisFields,structureKkaDocument} from './kka-document.js';
 
 export const scopeOptions = [['verified','Berbukti saja'],['all','Berbukti + indikatif']];
 export const reviewOptions = ['Dalam pengujian','Terjelaskan','Tidak relevan'];
 export const scopeDefaults = {kkp:'verified',kka:'all'};
-export const analysisFields = {crm:'Posisi dan variabel risiko CRM',visit:'Hasil kunjungan atau konfirmasi',
-  response:'Tanggapan atas imbauan',collectability:'Pertimbangan ketertagihan',proposal:'Usulan dan alasan'};
+export {analysisFields};
 
 const emptyFinding = () => ({kind:'',detail:'',period:'',source:'',status:'indikatif',amount:'',
   taxpayer:'',discussed:'',agreed:''});
@@ -85,10 +85,16 @@ export function findingKey(finding) {
   return finding.key ?? JSON.stringify([finding.kind,finding.period,finding.source,finding.detail]);
 }
 
+export function findingReviewKeys(finding,year) {
+  if(finding.reviewKeys)return finding.reviewKeys;
+  const textKey=findingKey(finding);
+  if(!year)return [textKey];
+  const stableKey=kkaLegacyKey(finding,year);
+  return finding.kkpLine?[stableKey,textKey]:[textKey,stableKey];
+}
+
 export function findingReview(work,finding,year) {
-  const keys=[...(finding.reviewKeys||[findingKey(finding)])];
-  if(year&&!finding.reviewKeys)keys.push(kkaLegacyKey(finding,year));
-  for(const key of keys){
+  for(const key of findingReviewKeys(finding,year)){
     if(Object.hasOwn(work.dispositions||{},key))return work.dispositions[key];
   }
   return reviewOptions[0];
@@ -208,6 +214,14 @@ export function workpaper(pkg, year, work, mode, role, index) {
   const summaryTable=table('Tabel 5. Potensi per jenis pajak',principalRows);
   const detailTable=table('Tabel 5.1. Rincian titik potensi',kkaFindingRows(selected));
   const directTitle='L-8 Temuan langsung';
+  const creditComparison=potentials?.creditComparison;
+  const creditSection=creditComparison?.rows.length?table('L-8 · '+creditComparison.title,[
+    ['Isian','Nilai'],...creditComparison.rows.flatMap(([,title,...values])=>[
+      ['Uraian',title],...values.map((value,i)=>[creditComparison.columns[i+2],value]),[]
+    ])
+  ]):null;
+  const directWorkbook=figures?{name:directTitle,rows:evidenceRows(verified)}:null;
+  if(creditSection)directWorkbook.rows.push([],[creditSection.title],creditComparison.columns,...creditComparison.rows);
   const indications=figures&&scope==='all'&&{...table('L-9. Temuan indikatif',findingRows(indicative)),workbookTarget:'KKA_L9_1'};
   const fiscalInitial=potentials?.initialFiscal;
   const fiscalRows=indications?fiscalInitial.rows.filter(r=>r[7]):[];
@@ -224,11 +238,11 @@ export function workpaper(pkg, year, work, mode, role, index) {
     ['2C',investments],
     ['3A',klu],
     ['3B',business],
-    ['4A',kkaCompliance(pkg,year)],
+    ['4A',kkaCompliance(pkg,year,potentials.paymentChecks)],
     ['4B',kkaObligationsAppendix(pkg,year)],
     ['5',kkaFilingOverview(pkg)],
     ['6',kkaAnalysisAppendix(pkg,year,work,potentials.indicationChecks)],
-    ['8',{title:directTitle,rows:findingRows(verified),workbook:{name:directTitle,rows:evidenceRows(verified)}}],
+    ['8',{title:directTitle,rows:findingRows(verified),workbook:directWorkbook}],
     ['10',kkaBenchmarkAppendix(pkg,year,work.benchmark)],
     ['11',kkaCollectabilityAppendix(pkg,year,work,figures.ability)],
     ['12',kkaPartnersTable(pkg,year)]
@@ -236,20 +250,20 @@ export function workpaper(pkg, year, work, mode, role, index) {
     if(!appendix)return [];
     const target='KKA_L'+code+'_1';
     appendixSheets.set(target,{...appendix.workbook,targets:[{name:target,row:1}]});
-    return [{title:appendix.title,rows:appendix.rows,workbookTarget:target}];
+    return [{title:appendix.title,rows:appendix.rows,workbookTarget:target},...(code==='8'&&creditSection?[creditSection]:[])];
   }):[];
   if(figures)recap={name:'L-7 Rekap potensi',rows:[[summaryTable.title],...summaryTable.rows,[],[detailTable.title],...detailTable.rows,[],...potentials.notes.map(n=>[n])]};
   const allTables=mode==='kkp' ? [
     table('Identitas dan cakupan',context),table('A. Kolom pemeriksa',[header,...rows]),
     table('B. Temuan berbukti langsung',findingRows(verified)),...(scope==='all'?[table('C. Temuan indikatif',findingRows(indicative))]:[])
   ] : [table('I. Profil WP',context),table('II. Kriteria penentuan WP',[['Keterangan','Isian petugas'],
-    ...Object.entries(analysisFields).filter(([key])=>key!=='proposal').map(([key,label])=>[label,work.analysis?.[key]])]),
+    ...['crm','visit','response','collectability'].map(key=>[analysisFields[key],work.analysis?.[key]])]),
     figureTable('4.1'),figureTable('4.2'),
     linkedTable(summaryTable,recap,'KKA_L7_5'),linkedTable(detailTable,recap,'KKA_L7_5_1'),
     figureTable('5.3'),table('III. Usulan',[['Keterangan','Isian petugas'],[analysisFields.proposal,work.analysis?.proposal]]),
     ...(indications?[indications]:[]),...(fiscalSection?[fiscalSection]:[]),...appendices];
   if(facts.length)allTables.push(table('SPT per masa',worksheet(facts)));
-  const sheets=allTables.filter(t=>t!==fiscalSection).map(t=>{
+  const sheets=allTables.filter(t=>t!==fiscalSection&&t!==creditSection).map(t=>{
     if(t===indications){
       const rows=evidenceRows(indicative);
       if(fiscalSection)rows.push([],[fiscalSection.title],fiscalInitial.columns,...fiscalRows);
@@ -267,9 +281,9 @@ export function workpaper(pkg, year, work, mode, role, index) {
     rows.push([],[sheetLink(sheet,'Buka rincian '+sheet.name.split(' ')[0],row)]);
     return {name:t.title,rows};
   });
+  const management=figures?kkaManagementSheet(pkg):null;
   if(figures){
     wireKkaWorkbook(recap,figures.sheet,summary.length,selected.length,figures.tables[0].comparableRows);
-    const management=kkaManagementSheet(pkg);
     if(management)sheets.splice(1,0,management);
     sheets.push(recap,figures.sheet);
     const previous=annualComparison(pkg,year);
@@ -278,8 +292,11 @@ export function workpaper(pkg, year, work, mode, role, index) {
   if(mode==='kkp') {
     sheets[1]={name:'A. Kolom pemeriksa',rows:[header,...rows.map((r,i)=>r.map((v,j)=>j===5?differenceCell(i+2,4,5,v):v))]};
   }
-  return {title,selected,excluded,excludedPrincipal,all,summary,tables:allTables,sheets,figures,
-    paragraphs:['Tahun pajak '+year,'Lingkup temuan · '+scopeOptions.find(([key])=>key===scope)[1],
-      'Potensi memuat nilai pokok yang tersedia. Butir indikatif memerlukan pemeriksaan bukti. Angka kosong menandai nilai yang belum ditentukan.',
-      ...(figures?.notes||[])]};
+  const paragraphs=['Tahun pajak '+year,'Lingkup temuan · '+scopeOptions.find(([key])=>key===scope)[1],
+    'Butir indikatif memerlukan pemeriksaan bukti. Angka kosong menandai nilai yang belum ditentukan.'];
+  const paper=()=>figures?structureKkaDocument({pkg,year,analysis:work.analysis||{},role,tables:allTables,
+    management,notes:figures.notes,principal,selected,verified,indicative}):{tables:allTables,additionalSheets:[]};
+  const {additionalSheets,...presentation}=paper();
+  return {title,selected,excluded,excludedPrincipal,all,summary,sheets:[...sheets,...additionalSheets],figures,
+    ...presentation,paragraphs,preview:()=>({title,paragraphs,...paper()})};
 }

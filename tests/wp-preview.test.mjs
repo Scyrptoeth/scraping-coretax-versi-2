@@ -16,7 +16,8 @@ const current=(items,overrides={})=>wpPreview({wp,period,types,items,...override
 
 test('two years preserve types and count unique normal and amendment filings; filters and archive drafts do not add tax returns',()=>{
   const a=filing('VAT_VATR','01012025','Normal','vat'),b=filing('VAT_VATR','01012025','Amendment 1','vat-a');
-  const list=[a,b,a,filing('ICT_RCITR','01122024','Normal','corp'),filing('VAT_VATR','02022023','Normal','old')];
+  const list=[a,b,a,filing('ICT_RCITR','01122024','Normal','corp'),filing('VAT_VATR','02022023','Normal','old'),
+    filing('LBT_LBTR','01122025','Normal','spop')];
   const r=current([json('info',[profile()]),json('sptdaftar',list),json('sptarsip',[a]),json('sptbelum',[b])]);
   assert.deepEqual([r.profile.name,r.profile.type,r.profile.status,r.profile.klu],['Badan Fiktif','Badan','Aktif','01234']);
   assert.equal(r.spt.total,3);assert.equal(r.spt.complete,true);

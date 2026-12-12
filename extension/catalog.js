@@ -3,11 +3,15 @@ import {lookupKbliCorrespondence} from './kbli-correspondence.js';
 import {publicGuide} from './probis-guide.js';
 import {kluAttachment,kluZ} from './klu-z.js';
 import {codeTitle,hierarchicalKlu,percentage} from './klu-calculator.js';
-import {regulations} from './regulation-data.js';
-import {regulationDetails} from './regulation-details.js';
-import {emptyFilters,filterRegulations,prepareRegulations,regulationCells,regulationColumns,regulationTypes} from './regulation-filters.js';
+import {availableRegulationCatalog} from './analisis/help-regulation-update.js';
+import {emptyFilters,filterRegulations,regulationCells,regulationColumns,regulationTypes} from './regulation-filters.js';
 import {rowsOf} from './analisis/model.js';
-import {el, box, button, field, select, card, download, showDialog, toggleSet, notice} from './analisis/ui.js';
+import {sourceText,userMessage} from './analisis/display-fields.js';
+import {el, box, button, field, select, card, detail, download, showDialog, toggleSet, notice} from './analisis/ui.js';
+import {defaultProbisProfile,getProbisProfile,profileForCode,probisProfileLabel} from './analisis/probis-profiles.js';
+import {probisPicker} from './analisis/probis-picker.js';
+import {specialProbisCodeHint} from './probis-special-catalog.js';
+import {probisSections,probisSignals,probisWorkspace} from './analisis/probis-view.js';
 import {createXlsx} from './archive/table.js';
 import {createDocx} from './archive/document.js';
 import {activityResult,taxpayerKinds} from './analisis/business-work.js';
@@ -94,7 +98,6 @@ const zEdition='KLU Z';
 const zRecords=Object.fromEntries(Object.values(kluZ).map(r=>[r.code,{...r,year:zEdition,
   cells:[r.code,r.title,zEdition,levels[r.code.length]],lookup:normalize(r.code+' '+r.title+' '+zEdition+' PER-12/PJ/2022')}]));
 const businessCodes=[...allCodes,...Object.values(zRecords)];
-const allRegs=prepareRegulations(regulations,regulationDetails);
 
 function calculator(scope) {
   const previous=scope?.business?.activity;
@@ -105,7 +108,7 @@ function calculator(scope) {
     const code=el('input'),name=el('input'),amount=el('input');amount.inputMode='numeric';
     code.value=initial.code||'';name.value=initial.name||'';amount.value=initial.amount||'';
     code.maxLength=5;code.placeholder='Misalnya 28221';
-    const row=box('toolbar',field('Kode kelompok',code),field('Nama kegiatan (opsional)',name),field('Peredaran bruto atau penghasilan (Rp)',amount));
+    const row=box('probis-activity',field('Kode kelompok',code),field('Nama kegiatan (opsional)',name),field('Peredaran bruto atau penghasilan (Rp)',amount));
     row.append(button('Hapus baris',()=>{row.remove();out.textContent='';}));entries.append(row);
   }
   function readActivities(){
@@ -156,23 +159,28 @@ function calculator(scope) {
   }
   if(scope){
     evidence.value=previous?.evidence||'';conclusion.value=previous?.conclusion||'';
-    saveControls.push(field('Rujukan bukti kegiatan',evidence),field('Simpulan petugas atas KLU',conclusion),
+    saveControls.push(box('stack',field('Rujukan bukti kegiatan',evidence),field('Simpulan petugas atas KLU',conclusion),
       button('Simpan uji KLU ke kertas kerja',()=>{
         if(saveResult()){run();notice('Uji KLU tersimpan pada kertas kerja tahun '+scope.year+'.');}
-      }));
+      })));
     if(previous)run();
   }
   return card('Uji KLU utama',el('p','Masukkan kode kelompok KBLI atau KLU Z dan nilai bruto tiap kegiatan pada tahun sebelumnya. Gabungkan tahap kegiatan yang terintegrasi. Periksa ketentuan keluarga serta pusat dan cabang.'),
-    ...(scope?[select(scope.years,scope.year,scope.changeYear,'Tahun pajak untuk uji KLU'),el('p','Tahun nilai kegiatan · '+(Number(scope.year)-1))]:[]),kind,edition,entries,
+    box('probis-filters',scope&&select(scope.years,scope.year,scope.changeYear,'Tahun pajak untuk uji KLU'),kind,edition),
+    scope&&el('p','Tahun nilai kegiatan · '+(Number(scope.year)-1),'hint'),entries,
     box('toolbar',button('Tambah kegiatan',()=>{add();out.textContent='';}),button('Hitung',()=>{run();if(scope)saveResult();})),
-    out,...saveControls,link('Contoh perhitungan berjenjang dalam lampiran DJP',kluAttachment+'#page=6'),link('Baca Pasal 4 dan 5 PER-12/PJ/2022',sourceKLU));
+    out,...saveControls,box('toolbar',link('Contoh perhitungan berjenjang dalam lampiran DJP',kluAttachment+'#page=6'),
+      link('Baca Pasal 4 dan 5 PER-12/PJ/2022',sourceKLU)));
 }
 
 
 function requestPanel(row,scope){
-  const guide=publicGuide(row.code),status=el('p');status.setAttribute('role','status');
+  const guide=publicGuide(row.code,row.profile),status=el('p');status.setAttribute('role','status');
   const years=select(scope.years,scope.year,scope.changeYear,'Tahun pajak untuk dokumen');
-  const panel=card('Dokumen untuk penelusuran',years,el('p',guide.code+' · '+guide.check));
+  const panel=card('Dokumen untuk penelusuran',years,el('p',guide.title),el('p',guide.check));
+  if(guide.first===null)panel.append(el('p','Panduan umum untuk menelusuri transaksi.'));
+  if(guide.coretaxSources.length)panel.append(el('p','Sumber pemeriksaan · '+guide.coretaxSources.join(', ')));
+  panel.append(link('Ketentuan klasifikasi KLU · PER-12/PJ/2022',sourceKLU));
   if(!scope.groups.length){
     panel.append(el('p','Pada tahun ini belum ada indeks KKP yang dapat menerima dokumen.'));
     return panel;
@@ -189,7 +197,7 @@ function requestPanel(row,scope){
       status.textContent=result.added.length+' saran ditambahkan. '+result.numbers.map(n=>'DOK.'+n).join(', ')+'.';
       if(!result.added.length)status.textContent='Saran sudah tercatat sebagai '+result.numbers.map(n=>'DOK.'+n).join(', ')+'.';
       open.hidden=false;
-    }catch(e){status.textContent=e.message;}
+    }catch(e){status.textContent=userMessage(e,'Permintaan dokumen belum tersimpan. Periksa indeks tujuan dan dokumen yang dipilih.');}
   });
   const open=button('Buka indeks tujuan di KKP',()=>scope.open(target));
   function update(){add.disabled=!target || !choices.some(c=>c.input.checked);open.hidden=true;status.textContent='';}
@@ -200,9 +208,15 @@ function requestPanel(row,scope){
 function business(container, options) {
   const preferenceKey=options.manifest?'scv2-probis-package-mode':'scv2-probis-catalog-mode';
   let preference='';try{preference=localStorage.getItem(preferenceKey);}catch{}
-  let mode=options.openBusinessSearch || options.query?'search':['wp','search'].includes(preference)?preference:options.manifest?'wp':'search';
-  function switchMode(next){mode=next;try{localStorage.setItem(preferenceKey,mode);}catch{}draw();}
-  function showRecord(row) {
+  let mode=options.openBusinessSearch || options.query?'search':['wp','search'].includes(preference)?preference:'wp';
+  let previewId='',catalogProfile=null;
+  function switchMode(next,profile=null){
+    mode=next;catalogProfile=profile;
+    try{localStorage.setItem(preferenceKey,mode);}catch{}
+    draw();
+    container.querySelector(mode==='search'?'input[type="search"]':'#probis-profile')?.focus();
+  }
+  function showRecord(row,special) {
     const isZ=row.year===zEdition;
     const editScope=options.requests?.();
     const rows=[[isZ?'Acuan':'Edisi KBLI',isZ?'PER-12/PJ/2022, Lampiran bagian A':row.year],['Kode',row.code],['Nama',row.title]];
@@ -220,17 +234,20 @@ function business(container, options) {
         rows.push([heading,targets.map(item=>item.code+' · '+item.title+' · hlm. '+item.page).join('\n')]);
         content.append(card(heading,...targets.map(item=>button(item.code+' · '+item.title,()=>{
           const other=businessCodes.find(r=>r.year===lookup.toEdition&&r.code===item.code);
-          if(other){document.getElementById('dialog').close();showRecord(other);}
+          if(other){document.getElementById('dialog').close();showRecord(other,special);}
         })),el('p','Lampiran '+lookup.appendix+' · halaman '+[...new Set(targets.map(item=>item.page))].join(', ')),link('Tabel kesesuaian BPS',lookup.sourceUrl)));
       }
     }
+    if(special)content.append(el('p','Profil khusus · '+special.title,'notice'));
     if(!isZ && row.code.length>=2) {
-      const {flow,check}=publicGuide(row.code);
+      const {flow,check}=publicGuide(row.code,special?.id);
       content.append(card('Panduan penelusuran awal',el('p',flow),el('p',check),el('small','Sesuaikan langkah ini dengan kegiatan dan bukti yang benar-benar tersedia.')));
     }
     if(options.manifest && row.code.length===5) content.append(button('Jadikan acuan WP pada sesi ini',()=>{
-      if(editScope){try{editScope.saveBusiness('reference',{code:row.code,edition:row.year});}catch(e){notice(e.message,true);return;}}
-      assigned.set(options.manifest,row);
+      const profile=special?.id;
+      if(editScope){try{editScope.saveBusiness('reference',{code:row.code,edition:row.year,...(profile?{profile}:{})});}catch(e){notice(e.message,true);return;}}
+      else assigned.set(options.manifest,{...row,profile});
+      previewId='';
       document.getElementById('dialog').close();switchMode('wp');
     }));
     content.append(exportBar(isZ?'Rincian KLU Z':'Rincian KBLI',['Keterangan','Nilai'],rows),
@@ -238,55 +255,129 @@ function business(container, options) {
     showDialog(row.code+' · '+row.title,content);
   }
   function draw(){
-    const panel=box('');container.replaceChildren(el('h1','Proses bisnis dan KLU'),
-      toggleSet([['wp','Untuk WP ini'],['search','Cari KLU/KBLI']],mode,switchMode),panel);
+    const panel=box('probis-panel'),modes=toggleSet([['wp','Untuk WP ini'],['search','Cari KLU/KBLI']],mode,switchMode);
+    modes.setAttribute('role','group');modes.setAttribute('aria-label','Mode Probis');
+    container.replaceChildren(box('probis-page',box('section-switcher probis-heading',el('h1','Proses bisnis dan KLU'),modes),panel));
     if(mode==='search') {
-      registryList(panel,{title:'Hasil pencarian KLU dan KBLI',placeholder:'Kode atau nama kegiatan',query:options.query,rows:businessCodes,
-        columns:['Kode','Nama kegiatan','Acuan','Tingkat'],filters:[
-          {key:'year',label:'Acuan klasifikasi',initial:'current',options:[['current','KBLI 2025 dan KLU Z'],['','Semua acuan'],['2025','KBLI 2025'],['2020','KBLI 2020'],[zEdition,'KLU Z · PER-12/PJ/2022']]},
-          {key:'level',label:'Tingkat',initial:kluZ[String(options.query||'').toUpperCase()]?String(options.query.length):'5',options:levels.map((v,i)=>[i?String(i):'',v])}],
-        filter:(r,v)=>(v.year==='current'?r.year==='2025'||r.year===zEdition:!v.year||r.year===v.year)&&(!v.level||r.code.length===Number(v.level)),open:showRecord});
+      const catalog=catalogProfile;
+      if(catalog)panel.append(box('toolbar',el('strong',probisProfileLabel(catalog)),button('Tampilkan semua kode',()=>switchMode('search'))));
+      let records=catalog?.edition?businessCodes.filter(row=>row.year===catalog.edition&&row.code.length===5&&row.code.startsWith(catalog.code)):businessCodes;
+      if(catalog?.codeHints?.length){
+        const suggested=new Set(businessCodes.filter(row=>row.code.length===5&&specialProbisCodeHint(catalog,row.code,row.year)));
+        records=[...suggested,...businessCodes.filter(row=>!suggested.has(row))];
+        if(suggested.size)panel.append(el('p','Kode terkait ditampilkan dahulu. Pilih kode yang sesuai dengan kegiatan WP.','hint'));
+      }
+      const query=catalog?(!catalog.edition&&catalog.code||''):options.query;
+      registryList(panel,{title:'Hasil pencarian KLU dan KBLI',placeholder:'Kode atau nama kegiatan',query,rows:records,
+        columns:['Kode','Nama kegiatan','Acuan','Tingkat'],filters:catalog?.edition?[]:[
+          {key:'year',label:'Acuan klasifikasi',initial:catalog?catalog.edition||'':'current',options:[['current','KBLI 2025 dan KLU Z'],['','Semua acuan'],['2025','KBLI 2025'],['2020','KBLI 2020'],[zEdition,'KLU Z · PER-12/PJ/2022']]},
+          {key:'level',label:'Tingkat',initial:kluZ[String(query||'').toUpperCase()]?String(query.length):'5',options:levels.map((v,i)=>[i?String(i):'',v])}],
+        filter:(r,v)=>(v.year==='current'?r.year==='2025'||r.year===zEdition:!v.year||r.year===v.year)&&(!v.level||r.code.length===Number(v.level)),
+        open:row=>showRecord(row,catalog?.subject?catalog:undefined)});
       return;
     }
-    const entries=(options.entries||[]).filter(e=>/(?:^|\/)klu\.json$/i.test(e.path));
-    const items=entries.flatMap(rowsOf).filter(r=>r.TradeClassificationCode);
     const scope=options.requests?.(),reference=scope?.business?.reference;
-    const picked=reference?businessCodes.find(r=>r.code===reference.code&&r.year===reference.edition):options.manifest&&assigned.get(options.manifest);
-    const detail=card('KLU di paket',el('p',options.manifest?(items.length?'Kode dan periode berikut berasal dari registrasi dalam paket.':'Paket ini belum memuat daftar KLU registrasi.'):'Buka paket untuk melihat KLU WP.'));
+    const entries=(options.entries||[]).filter(e=>/(?:^|\/)klu\.json$/i.test(e.path));
+    const items=scope?.source?.registry??entries.flatMap(rowsOf).filter(r=>r.TradeClassificationCode);
+    const chosenRecord=reference&&businessCodes.find(r=>r.code===reference.code&&r.year===reference.edition);
+    const picked=chosenRecord?{...chosenRecord,profile:reference.profile}:!scope&&options.manifest&&assigned.get(options.manifest);
+    const registered=scope?.source?.guide;
+    const history=scope?.source?.historyStatus||(options.manifest?
+      (items.length?'Kode dan periode berikut berasal dari registrasi dalam paket.':'Paket ini belum memuat daftar KLU registrasi.'):
+      'Buka paket untuk melihat KLU WP.');
+    const registryDetails=box('probis-notes');
     for(const r of items) {
-      detail.append(el('p',[r.TradeClassificationCode,r.ActivityDescription,r.IsMainEconomicCode===true?'Utama sesuai registrasi':'',r.ValidFrom?.slice(0,10),r.ValidTo?.slice(0,10)].filter(Boolean).join(' · ')));
+      registryDetails.append(el('p',[r.TradeClassificationCode,r.ActivityDescription,r.IsMainEconomicCode===true?'Utama sesuai registrasi':'',r.ValidFrom?.slice(0,10),r.ValidTo?.slice(0,10)].filter(Boolean).join(' · ')));
       const z=zRecords[String(r.TradeClassificationCode).trim().toUpperCase()];
-      if(z)detail.append(button('Lihat '+z.code+' di katalog DJP',()=>showRecord(z)));
+      if(z)registryDetails.append(button('Lihat '+z.code+' di katalog DJP',()=>showRecord(z)));
     }
-    if(picked)detail.append(button('Acuan sesi ini · '+picked.code+' '+picked.title,()=>showRecord(picked)));
-    detail.append(button('Pilih acuan dari katalog',()=>switchMode('search')));
-    panel.append(detail);
-    if(picked && scope)panel.append(requestPanel(picked,scope));
-    panel.append(calculator(scope));
+    const historyPanel=box('probis-history',el('h3','KLU di paket'),el('p',history));
+    if(registered){
+      historyPanel.append(el('p','KLU pada sumber untuk '+scope.year+' · '+[registered.code,registered.description].filter(Boolean).join(' · ')),
+        el('p',sourceText(registered.basis),'hint'));
+      if(!registered.code.startsWith('Z'))historyPanel.append(el('p','Edisi KBLI pada paket belum diketahui.','hint'));
+    }
+    if(items.length){
+      const records=detail('Lihat '+items.length+' baris registrasi',registryDetails);
+      records.open=items.length<=3;
+      historyPanel.append(records);
+    }
+    const automatic=registered&&{code:registered.code,year:registered.edition};
+    const row=picked||automatic,matched=row&&(getProbisProfile(row.profile)||profileForCode(row.code,row.year,registered?.description));
+    const initial=getProbisProfile(previewId)||matched||defaultProbisProfile;
+    const selection=el('p',null,'probis-selection');
+    const picker=probisPicker({initial,matched,onSelect:renderProfile,openCatalog:button('Pilih acuan dari katalog',()=>switchMode('search'))});
+    let viewed=initial;
+    const chooseProfileCode=button('Pilih KLU untuk profil ini',()=>{
+      const record=viewed.code?.length===5&&businessCodes.find(r=>r.code===viewed.code&&r.year===viewed.edition);
+      if(record)showRecord(record);
+      else switchMode('search',viewed);
+    },'probis-text-button');
+    selection.setAttribute('role','status');
+    const context=card(null,picker.node,
+      selection,options.manifest&&chooseProfileCode,picked&&button('Acuan sesi ini · '+picked.code+' '+picked.title,()=>showRecord(picked,picked.profile?matched:undefined)),
+      historyPanel,probisSignals(scope,options.forms||[]));
+    const workArea=box(''),calculation=calculator(scope);
+    panel.append(context,workArea);
+    function renderProfile(profile){
+      viewed=profile;previewId=profile.id;
+      const coversRow=matched&&(profile===matched||
+        profile.edition&&profile.edition===matched.edition&&matched.code.startsWith(profile.code));
+      const useRow=coversRow?row:null;
+      chooseProfileCode.hidden=Boolean(useRow);
+      selection.textContent=useRow?(picked?'Acuan pilihan · ':'Ditampilkan dari KLU paket · ')+useRow.code:
+        matched?'Pratinjau katalog · acuan WP tetap '+row.code:'Pratinjau katalog · belum ada acuan WP';
+      const documents=scope&&useRow?requestPanel(useRow,scope):card('Dokumen untuk penelusuran',
+        ...(profile.guide.documents.map(([,name])=>el('p',name))),
+        options.manifest&&!useRow&&el('p','Pilih kode KLU sebagai acuan WP untuk memakai saran dokumen di KKP.','hint'),
+        !options.manifest&&el('p','Muat paket untuk memakai saran dokumen di KKP.','hint'));
+      const catalogRecord=profile.subject&&useRow?picked:profile.edition&&businessCodes.find(record=>record.code===profile.code&&record.year===profile.edition);
+      const classification=catalogRecord?button('Lihat rincian kode '+catalogRecord.code,()=>showRecord(catalogRecord,profile.subject?profile:undefined)):
+        button('Telusuri kode KLU',()=>switchMode('search',profile));
+      const sections=probisSections(profile,{documents,calculator:calculation,classification,openProfile:picker.show,
+        classificationLaw:link('Klasifikasi kegiatan · PER-12/PJ/2022',sourceKLU),openPrograms:options.openPrograms});
+      workArea.replaceChildren(probisWorkspace(sections));
+    }
+    renderProfile(initial);
   }
   draw();
 }
 
 export function renderCatalog(container, kind, options={}) {
   if(kind==='probis'){ business(container,options);return; }
-  container.replaceChildren(el('h1','Peraturan'),el('p','Cari metadata yang tersimpan di perangkat. Buka naskah resmi untuk memeriksa isi dan riwayat aturan.'));
+  container.replaceChildren();
   regulationSearch(container,options.query);
 }
 
 const savedRegulationsKey='scv2-regulation-presets';
+const regulationCount=new Intl.NumberFormat('id-ID');
+const regulationDate=new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeZone:'UTC'});
+const regulationHeaders=['Jenis','Nomor','Tentang','Isi pokok','Ditetapkan','Status pada sumber','Naskah'];
+function readRegulationDate(value){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return el('span',value||'—');
+  const date=new Date(value+'T00:00:00Z');
+  if(!Number.isFinite(+date))return el('span',value);
+  const node=el('time',regulationDate.format(date));node.dateTime=value;return node;
+}
+function regulationSource(r){
+  const captions={parent:'Buka peraturan induk',publication:'Buka publikasi',local:'Buka naskah dari pembaruan'};
+  return r.url?link(captions[r.availability]||'Buka naskah',r.url):
+    el('span',r.availability==='internal'?'Dokumen internal':'Belum tersedia','hint');
+}
 function regulationSearch(container,query) {
+  const allRegs=availableRegulationCatalog();
   let saved=[],active='';
   try{
     const stored=JSON.parse(localStorage.getItem(savedRegulationsKey)||'{}');
     if(Array.isArray(stored.presets))saved=stored.presets.filter(p=>typeof p?.name==='string' && p.name && p.filters && typeof p.filters==='object');
     if(!query && typeof stored.active==='string')active=stored.active;
   }catch{}
-  const controls={},results=card('Hasil pencarian'),filters=box('toolbar');
+  const controls={},results=box('regulation-results'),filters=box('regulation-filters');
   const initial=(saved.find(p=>p.name===active)?.filters)||{};
-  const values={...emptyFilters};let page=0;
+  const values={...emptyFilters};
   for(const k of Object.keys(values))if(typeof initial[k]==='string')values[k]=initial[k];
   if(query)values.keyword=query;
-  function changed(key,value){values[key]=value;page=0;render();}
+  function changed(key,value){values[key]=value;render();}
   function input(key,label,type,placeholder='') {
     const control=el('input');control.type=type;control.value=values[key];control.placeholder=placeholder;
     control.oninput=()=>changed(key,control.value);
@@ -298,10 +389,10 @@ function regulationSearch(container,query) {
     controls[key]=control;filters.append(item);
   }
   input('keyword','Kata kunci','search','Nomor, judul, atau kata kunci');
-  input('number','Nomor peraturan','search','Misalnya 168/2023 atau PER-11');
-  choice('type','Jenis',[['','Semua jenis ('+allRegs.length+')'],...regulationTypes(allRegs)]);
-  choice('status','Status pada sumber',[['','Semua status'],['active','Aktif atau berlaku'],['changed','Diubah atau dicabut sebagian'],['ended','Dicabut, diganti, atau berakhir'],['other','Lainnya atau belum tercantum']]);
+  input('number','Nomor peraturan','search','Contoh 168/2023');
+  choice('type','Jenis',[['','Semua jenis'],...regulationTypes(allRegs)]);
   input('start','Tanggal peraturan dari','date');input('end','Tanggal peraturan sampai','date');
+  choice('status','Status pada sumber',[['','Semua status'],['active','Aktif atau berlaku'],['changed','Diubah atau dicabut sebagian'],['ended','Dicabut, diganti, atau berakhir'],['other','Lainnya atau belum tercantum']]);
   choice('sort','Urutan',[['newest','Terbaru'],['oldest','Terlama'],['type','Menurut jenis']]);
 
   function apply(next) {
@@ -310,7 +401,7 @@ function regulationSearch(container,query) {
       if(control.tagName==='SELECT'&&control.selectedIndex<0)control.selectedIndex=0;
       values[k]=control.value;
     }
-    page=0;render();
+    render();
   }
   const presetName=el('input');presetName.maxLength=80;presetName.placeholder='Nama saringan';
   const presetSelect=el('select');presetSelect.setAttribute('aria-label','Saringan tersimpan');
@@ -335,13 +426,26 @@ function regulationSearch(container,query) {
       saved=saved.filter(p=>p.name!==active);active='';picker();if(store())info.textContent='Saringan terpilih sudah dihapus.';
     })),info);
   function details(r){
-    const body=box('stack',el('h3',r.title),el('p',[r.type,r.date,r.status].join(' · ')),el('h4','Isi pokok'),
-      el('p',r.summary||'Ringkasan isi belum tersedia untuk peraturan ini.'),link('Buka naskah di situs DJP',r.url));
+    const original=r.url&&/^(?:www\.)?pajak\.go\.id$/.test(new URL(r.url).hostname)&&r.availability==='official'
+      ?link('Buka naskah di situs DJP',r.url):regulationSource(r);
+    const body=box('stack regulation-detail',el('h3',r.title),
+      box('regulation-document-meta',el('span',r.type),readRegulationDate(r.date),el('span',r.status||'Status belum tercantum')),
+      original,el('h4','Isi pokok'),el('p',r.summary||(r.url?'Buka naskah untuk membaca ketentuannya.':'Isi dokumen belum tersedia dalam katalog.')));
+    if(r.localUpdate){
+      body.append(el('h4','Pembaruan katalog lokal'),box('row',el('span',r.localUpdate.source),readRegulationDate(r.localUpdate.date)));
+      if(r.localUpdate.start||r.localUpdate.end)body.append(box('row',
+        el('span','Mulai berlaku pada berkas'),readRegulationDate(r.localUpdate.start),
+        el('span','Akhir berlaku pada berkas'),readRegulationDate(r.localUpdate.end)));
+      if(r.base){
+        body.append(el('p','Entri bawaan · '+r.base.title),
+          box('row',readRegulationDate(r.base.date),el('span',r.base.status||'Status belum tercantum'),regulationSource(r.base)));
+      }
+    }
     if(r.topics.length)body.append(el('p','Topik · '+r.topics.join(', ')));
     if(r.related.length){
       body.append(el('h4','Peraturan terkait'));
       for(const ref of r.related){
-        const other=allRegs.find(item=>item.url===ref.url);
+        const other=allRegs.find(item=>item.sourceUrls.includes(ref.url));
         body.append(other?button(ref.label,()=>details(other)):link(ref.label,ref.url));
       }
     }
@@ -349,23 +453,34 @@ function regulationSearch(container,query) {
     showDialog(r.number,body);
   }
   function render(){
-    const rows=filterRegulations(allRegs,values),size=30,pages=Math.max(1,Math.ceil(rows.length/size));
-    page=Math.min(page,pages-1);
     if(values.start&&values.end&&values.start>values.end){results.replaceChildren(el('p','Tanggal akhir mendahului tanggal awal. Periksa kembali rentang tanggal.'));return;}
-    results.replaceChildren(el('p',rows.length+' hasil'));
-    if(!rows.length){results.append(el('p','Coba kata kunci lain atau longgarkan saringan.'));return;}
+    const rows=filterRegulations(allRegs,values),count=el('p',regulationCount.format(rows.length)+' dari '+regulationCount.format(allRegs.length)+' entri');
+    count.setAttribute('role','status');
+    results.replaceChildren(box('regulation-results-header',count,rows.length?exportBar('Hasil pencarian peraturan',regulationColumns,rows.map(regulationCells)):null));
+    if(!rows.length){results.append(el('p','Coba kata kunci lain atau longgarkan saringan.','hint'));return;}
     const table=el('table'),thead=el('thead'),tr=el('tr'),body=el('tbody');table.setAttribute('aria-label','Daftar peraturan');
-    for(const col of ['Nomor','Tentang','Jenis','Tanggal peraturan','Status pada sumber','Isi pokok','Naskah'])tr.append(el('th',col));
+    for(const col of regulationHeaders){const th=el('th',col);th.scope='col';tr.append(th);}
     thead.append(tr);table.append(thead,body);
-    for(const r of rows.slice(page*size,(page+1)*size)){
-      const record=el('tr'),first=el('td'),source=el('td');first.append(button(r.number,()=>details(r)));
-      source.append(link('Buka naskah',r.url));record.append(first,...[r.title,r.short,r.date,r.status,r.summary||'—'].map(t=>el('td',t)),source);
-      record.onclick=e=>{if(!e.target.closest('a,button'))details(r);};body.append(record);
+    for(const r of rows){
+      const record=el('tr'),number=el('td'),kind=el('td'),date=el('td'),source=el('td');
+      kind.append(el('span',r.short,'regulation-type'));
+      number.append(button(r.number,()=>details(r),'regulation-number'));
+      date.append(readRegulationDate(r.date));source.append(regulationSource(r));
+      const status=el('td',r.status||'—','regulation-status');status.dataset.category=r.category;
+      const title=el('td',r.title);
+      if(r.localUpdate)title.append(el('br'),el('small','Pembaruan katalog lokal','hint'));
+      record.append(kind,number,title,el('td',r.summary||r.topics.join(' · ')||'—'),date,status,source);
+      record.onclick=e=>{if(!e.target.closest('a,button'))details(r);};
+      body.append(record);
     }
-    const prev=button('Sebelumnya',()=>{page--;render();}),next=button('Berikutnya',()=>{page++;render();});
-    prev.disabled=page===0;next.disabled=page>=pages-1;
-    results.append(exportBar('Hasil pencarian peraturan',regulationColumns,rows.map(regulationCells)),box('scroll',table),box('pager',prev,el('span','Halaman '+(page+1)+' dari '+pages),next));
+    const viewport=box('regulation-viewport',table);
+    viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Area gulir daftar peraturan');
+    results.append(viewport);
   }
-  picker();filters.append(button('Atur ulang',()=>{active='';picker();apply(emptyFilters);store();}));
-  container.append(filters,presets,results);render();
+  picker();
+  const toolbar=box('regulation-tools',presets,button('Atur ulang',()=>{active='';picker();apply(emptyFilters);store();}));
+  const panel=card('',el('h1','Peraturan','regulation-page-title'),
+    el('p','Cari menurut nomor, judul, topik, atau tanggal. Pilih nomor untuk membaca rincian dan hubungan antarperaturan.','hint'),filters,toolbar,results);
+  panel.classList.add('regulation-catalog');
+  container.append(panel);render();
 }

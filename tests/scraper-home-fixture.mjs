@@ -59,10 +59,15 @@ export async function launchHomeFixture() {
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=coretax.intranet.pajak.go.id','-keyout',keyFile,'-out',certFile],{stdio:'ignore'});
     const cert=await readFile(certFile);
     const routes = new Map([[home,menu],[search,form],[draft,link],[list,tables],[detailBase+'INDEX-JAN',detail('INDEX-JAN','Januari')]]);
-    const blocked = [],visited=[];
+    const blocked = [],visited=[],pendingResources=new Set();
     server=createServer({key:await readFile(keyFile),cert},(request,response)=>{
       const url=new URL(request.url,origin).href;
       visited.push(url);
+      if(pendingResources.has(url)){
+        response.writeHead(200,{'content-type':'image/png'});
+        response.flushHeaders();
+        return;
+      }
       if(!routes.has(url) && !url.endsWith('/favicon.ico')) blocked.push(url);
       response.writeHead(routes.has(url)?200:404,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
       response.end(routes.get(url));
@@ -72,7 +77,7 @@ export async function launchHomeFixture() {
     ctx = await chromium.launchPersistentContext(path.join(profile,'chrome'),{channel:'chromium',headless:true,executablePath:process.env.CHROMIUM_PATH || undefined,
       args:['--disable-extensions-except='+extension,'--load-extension='+extension,'--no-proxy-server',
         '--host-resolver-rules=MAP coretax.intranet.pajak.go.id 127.0.0.1:'+server.address().port+', MAP * ~NOTFOUND','--ignore-certificate-errors-spki-list='+pin]});
-    return {ctx,close,routes,blocked,visited};
+    return {ctx,close,routes,blocked,visited,pendingResources};
   } catch (error) {
     await close();
     throw error;

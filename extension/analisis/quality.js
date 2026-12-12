@@ -1,12 +1,47 @@
 import {rowsOf, worksheet} from './model.js';
 import {box,button,card,dataTable,el,exportSheets,select} from './ui.js';
+import {fieldLabel,fieldValue,sourceLabel,sourceText,userMessage} from './display-fields.js';
+import {sourceName} from './read-tables.js';
 import {parseDelimited,sources as sourceNames} from '../app-data.js';
 import {reconcileLedgerTotals} from './ledger-reconciliation.js';
 import {sourceCoverage} from '../archive/source-coverage.js';
+import {submittedDirectoryProof} from '../archive/submitted-directory.js';
 
 const severity = ['Kritis','Peringatan','Info'];
 const safeCount = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const notesCache = new WeakMap();
+const issueLabels={
+  'Format daftar SHA-256 tidak sesuai.':'Daftar pemeriksaan keutuhan berkas tidak dapat dibaca.',
+  'Hash MANIFEST.json berbeda atau tidak tersedia.':'Daftar isi paket berbeda dari salinan yang tercatat atau belum bisa diperiksa.',
+  'Hash berita acara berbeda.':'Berita acara berbeda dari salinan yang tercatat.',
+  'Hash daftar berkas berbeda.':'Daftar berkas berbeda dari salinan yang tercatat.',
+  'Isi berita acara berbeda pada Hash daftar file.':'Berita acara mencatat daftar berkas yang berbeda.',
+  'Isi berita acara berbeda pada Hash MANIFEST.json.':'Berita acara mencatat daftar isi paket yang berbeda.'
+};
+const packageSources={'BERITA-ACARA.txt':'Berita acara','MANIFEST.sha256':'Daftar pemeriksaan keutuhan berkas'};
+export const unhashedDiagnosticNote='Log diagnostik VERITAX berada di luar cakupan sidik jari.';
+
+export function packageIssueLabel(issue){
+  if(Object.hasOwn(issueLabels,issue))return issueLabels[issue];
+  const fileIssue=/^(CRC-32 berbeda pada |SHA-256 berbeda pada |Isi JSON tidak sesuai pada |Berkas berulang di manifest: |Berkas hilang: |Berkas tambahan: )(.+)$/.exec(issue);
+  if(!fileIssue)return sourceText(issue);
+  const reason={
+    'CRC-32 berbeda pada ':'Berkas gagal diperiksa',
+    'SHA-256 berbeda pada ':'Isi berkas berbeda dari salinan yang tercatat',
+    'Isi JSON tidak sesuai pada ':'Isi berkas tidak dapat dibaca',
+    'Berkas berulang di manifest: ':'Berkas tercatat lebih dari sekali',
+    'Berkas hilang: ':'Berkas tidak ditemukan',
+    'Berkas tambahan: ':'Berkas tidak tercantum dalam daftar isi paket'
+  }[fileIssue[1]];
+  const file=fileIssue[2],source=Object.hasOwn(packageSources,file)?packageSources[file]:sourceLabel(file);
+  return reason+' · '+(source===file?'Berkas lain di dalam paket':source);
+}
+
+function qualityMessage(value){
+  if(!value)return value;
+  return userMessage(packageIssueLabel(String(value)),'Rincian pemeriksaan belum tersedia.').replace(/\bmetadata\b/g,'catatan').replace(/\bpaginasi\b/g,'urutan halaman')
+    .replace('Paket menyimpan respons yang ditandai gagal.','Paket mencatat pengambilan data yang gagal.');
+}
 
 function tableRows(page) {
   if(!page || page.IsSuccessful === false) return null;
@@ -21,6 +56,7 @@ export function qualityNotes(pkg) {
     notes.push({Tingkat:level,Sumber:source,Pemeriksaan:test,Hasil:observed,'Dampak pada analisis':impact});
   }
   for(const issue of pkg.report.issues) add('Kritis','Paket','Integritas',issue,'Periksa salinan asli sebelum menggunakan paket sebagai bukti.');
+  if(pkg.report.unhashedDiagnostic)add('Info','Paket','Lampiran diagnostik',unhashedDiagnosticNote,'Analisis menggunakan berkas data yang tercantum dalam manifest.');
   for(const f of Array.isArray(pkg.manifest.gagal)?pkg.manifest.gagal:[]) add('Peringatan',f?.label || f?.path || 'Manifest','Pengambilan gagal',
     typeof f==='string'?f:(f?.pesan || f?.teks || f?.error || 'Pengambilan tercatat gagal.'),'Data sumber ini dapat hilang dari ringkasan.');
   for(const check of Array.isArray(pkg.manifest.cek)?pkg.manifest.cek:[]) {
@@ -37,7 +73,8 @@ export function qualityNotes(pkg) {
     const rawPages=pages.map(tableRows);
     const tabular=pages.length>0 && rawPages.every(Array.isArray);
     const rowCount=tabular?rawPages.reduce((n,rows)=>n+rows.length,0):null;
-    if(cap.lengkap===false) add('Peringatan',path,'Cakupan sumber','Penarik belum memastikan kelengkapan.','Gunakan hasil untuk cakupan yang benar-benar tercatat.');
+    if(cap.lengkap===false&&!(pkg.report.valid&&submittedDirectoryProof(entry,pkg.manifest.wp?.npwp)))
+      add('Peringatan',path,'Cakupan sumber','Penarik belum memastikan kelengkapan.','Gunakan hasil untuk cakupan yang benar-benar tercatat.');
     if(safeCount(cap.halaman) && cap.halaman!==pages.length) add('Peringatan',path,'Jumlah halaman',
       cap.halaman+' pada metadata, '+pages.length+' tersimpan.','Periksa bagian yang mungkin belum terbawa.');
     if(pages.some(p=>p?.IsSuccessful===false)) add('Peringatan',path,'Respons gagal','Paket menyimpan respons yang ditandai gagal.','Bagian terkait tidak dapat dianggap lengkap.');
@@ -139,9 +176,12 @@ function sourceComparison(pkg) {
   function setup() {
     pairs.replaceChildren();result.replaceChildren();if(!source.length)return;
     const records=rowsOf(selected),keys=headers(records),map=Object.create(null);
+    const choices=keys.map(key=>[key,fieldLabel(key)]),counts=new Map();
+    for(const [,label] of choices)counts.set(label,(counts.get(label)||0)+1);
+    const options=[['','Lewati kolom ini'],...choices.map(([key,label],i)=>[key,counts.get(label)>1?label+' · kolom '+(i+1):label])];
     for(const label of headers(source)) {
       map[label]=keys.includes(label)?label:'';
-      pairs.append(select([['','Lewati kolom ini'],...keys],map[label],v=>{map[label]=v;result.replaceChildren();},'Kolom CSV '+label));
+      pairs.append(select(options,map[label],v=>{map[label]=v;result.replaceChildren();},'Kolom CSV '+fieldLabel(label)));
     }
     pairs.append(button('Cocokkan baris dan isi',()=>{
       result.replaceChildren();
@@ -149,11 +189,17 @@ function sourceComparison(pkg) {
         const r=compareSourceRows(source,records,map);
         const summary={ 'Baris CSV':r.sourceCount,'Baris paket':r.packageCount,'Kolom dipasangkan':r.columns,'Sel diperiksa':r.checked,'Sel sama':r.equal,
           'Baris atau sel berbeda':r.differences.length};
+        const displayCell=(key,value,row)=>{
+          if(key==='Kolom sumber'||key==='Kolom paket')return value?fieldLabel(value):value;
+          if(key==='Keterangan'&&value==='Nilai null di paket')return 'Nilai kosong di paket';
+          if(value&&typeof value==='object')return fieldValue(row['Kolom paket'],value);
+          return undefined;
+        };
         result.append(el('h3',r.complete?'Seluruh baris dan kolom cocok':r.differences.length?'Ditemukan perbedaan':'Kolom yang dipasangkan cocok'),
-          dataTable([summary],{wp,name:'Ringkasan pencocokan'}),dataTable(r.differences,{wp,name:'Perbedaan dengan CSV',empty:'Tidak ada perbedaan pada kolom yang dipasangkan.'}),
+          dataTable([summary],{wp,name:'Ringkasan pencocokan'}),dataTable(r.differences,{wp,name:'Perbedaan dengan CSV',displayCell,empty:'Tidak ada perbedaan pada kolom yang dipasangkan.'}),
           button('Excel hasil pencocokan',()=>exportSheets([{name:'Ringkasan',rows:[['Sumber paket',selected.path],...worksheet([summary])]},
             {name:'Pasangan kolom',rows:[['CSV','Paket'],...Object.entries(map)]},{name:'Perbedaan',rows:worksheet(r.differences)}],'Pencocokan-tabel',wp)));
-      }catch(e){result.append(el('p',e.message,'notice error'));}
+      }catch(e){result.append(el('p',userMessage(e,'Pencocokan belum dapat dilakukan. Periksa kolom yang dipasangkan.'),'notice error'));}
     }));
   }
   file.onchange=async()=>{
@@ -161,9 +207,9 @@ function sourceComparison(pkg) {
     if(!current)return;
     try{const rows=parseDelimited(await current.text());if(request!==serial)return;source=rows;
       if(!source.length)throw Error('CSV belum memuat baris data.');setup();
-    }catch(e){if(request===serial)result.replaceChildren(el('p',e.message,'notice error'));}
+    }catch(e){if(request===serial)result.replaceChildren(el('p',userMessage(e,'Berkas pembanding belum dapat dibaca.'),'notice error'));}
   };
-  panel.append(ident,select(unique.map(e=>[e.path,e.path]),selected.path,v=>{
+  panel.append(ident,select(unique.map(e=>[e.path,sourceName(e)]),selected.path,v=>{
     selected=unique.find(e=>e.path===v);setup();
   },'Tabel dalam paket'),file,pairs,result);
   return panel;
@@ -172,15 +218,24 @@ function sourceComparison(pkg) {
 export function renderQuality(root,pkg,back) {
   const wp=pkg.manifest.wp;
   const notes=qualityNotes(pkg),rows=box('');
-  const show=level=>rows.replaceChildren(dataTable(notes.filter(n=>!level || n.Tingkat===level),{wp,name:'Catatan mutu',filename:'Catatan-mutu',empty:'Tidak ada catatan pada pilihan ini.'}));
+  const displayCell=(key,value)=>{
+    if(key==='Sumber')return value==='Manifest'?'Catatan penarikan':sourceLabel(value);
+    if(key==='Pemeriksaan')return ({'MASA-KOSONG':'Masa tanpa SPT','Respons gagal':'Pengambilan gagal',
+      'Total respons sama dengan batas permintaan':'Jumlah baris mencapai batas permintaan'})[value]||
+      (/^[A-Z][A-Z\d_-]+$/.test(value)?'Catatan penarik':value);
+    if(key==='Hasil'||key==='Dampak pada analisis')return qualityMessage(value);
+    return undefined;
+  };
+  const show=level=>rows.replaceChildren(dataTable(notes.filter(n=>!level || n.Tingkat===level),{wp,name:'Catatan mutu',filename:'Catatan-mutu',displayCell,empty:'Tidak ada catatan pada pilihan ini.'}));
   show('');
   root.append(card('Rincian mutu data',box('toolbar',button('Kembali ke Muat paket',back),
     select([['','Semua tingkat'],...severity],'',show,'Tingkat catatan')),rows));
-  const coverage=sourceCoverage(pkg.manifest,pkg.entries);
+  const coverage=sourceCoverage(pkg.manifest,pkg.entries,pkg.report.valid);
   if(coverage.length)root.append(card('Cakupan sumber penarikan',el('p','Bandingkan pilihan penarik dengan berkas yang dapat dibaca. Satu sumber dapat memuat beberapa masa dan lampiran. Periksa catatan tiap berkas untuk mengetahui batasnya.','hint'),
-    dataTable(coverage,{wp,name:'Cakupan sumber penarikan',filename:'Cakupan-sumber'})));
+    dataTable(coverage,{wp,name:'Cakupan sumber penarikan',filename:'Cakupan-sumber',
+      displayHeading:key=>key==='Berkas di manifest'?'Berkas tercatat dalam paket':key})));
   const ledger=reconcileLedgerTotals(pkg);
-  if(ledger.length)root.append(card('Saldo buku besar per periode',el('p','Jumlah transaksi bertanda positif dan negatif dibandingkan dengan saldo pada filter sumber yang sama. Setiap masa dan tahun diperiksa sendiri.','hint'),
+  if(ledger.length)root.append(card('Saldo buku besar per periode',el('p','Saldo, debit, kredit, dan sisa dibandingkan secara terpisah untuk masa dan filter sumber yang sama.','hint'),
     dataTable(ledger,{wp,name:'Pencocokan saldo buku besar',filename:'Saldo-buku-besar'})));
   root.append(card('Cocokkan tabel dengan ekspor Coretax',sourceComparison(pkg)));
 }

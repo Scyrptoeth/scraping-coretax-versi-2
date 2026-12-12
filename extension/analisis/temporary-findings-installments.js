@@ -1,5 +1,9 @@
 import {normalizeId} from '../app-data.js';
+import {verifyHomeRowOwners} from '../app-home-plan.js';
+import {ledgerCancellation} from '../ledger-status.js';
+import {ledgerTotalsVerified} from '../ledger-coverage.js';
 import {checkedCompanyEntry} from './kkp-company-annexes.js';
+import {displayedLedgerId,ledgerAnalysisRow} from './ledger-table.js';
 import {rowsOf} from './model.js';
 import {usesOtherCurrency} from './return-source.js';
 import {sourceAmount} from './withholding-forms.js';
@@ -58,33 +62,88 @@ export function ledgerPageCountProven(entry,count){
   })&&offset===count;
 }
 
-export function ledgerPayments(pkg,year,revenueCode) {
+export function homeLedgerCovered(entry,owner,period,count){
+  const observations=entry.cap.halamanSumber;
+  if(entry.cap.sumber!=='bb'||observations?.length!==1||entry.pages.length!==1)return false;
+  const observation=observations[0],home=observation?.pencocokan?.dariBeranda;
+  const proof=home?.buktiTabel,selection=observation?.pemilihanBukuBesar;
+  if(observation?.metode!=='Dari beranda Coretax'||home?.kodeMasa!==period||home.lingkupMasaTerkonfirmasi!==true||
+    home.rentangUtuh!==true||home.filterLain!==false||home.barisMasaBelumDikonfirmasi!==0||
+    home.barisSumber!==count||home.totalTampilan!==count||home.kosongPadaSumber!==(count===0)||observation.baris!==count||
+    proof?.versi!==1||proof.sumber!=='bb'||proof.npwp!==owner||!/^[a-f\d]{64}$/.test(proof.konteksWp)||
+    !Array.isArray(proof.halaman)||!proof.halaman.length||proof.halaman.length!==home.jumlahHalaman||
+    selection?.jenis!=='rincian'||typeof selection.ikutkanBatal!=='boolean'||selection.cakupanOpsi!=='sesuai'||
+    selection.filterLainPadaSumber!==false||selection.konflikStatus!==0||selection.tidakDiketahui!==0||
+    selection.batalDilewati!==0||home.transaksiDibatalkan!==(selection.ikutkanBatal?'Yes':'No')||
+    selection.filterPembatalanSumber!==(selection.ikutkanBatal?'tanpa-filter-pembatalan':'aktif'))return false;
+  let covered=0;
+  for(const range of proof.halaman){
+    if(range?.dari!==(count?covered+1:0)||!Number.isSafeInteger(range.sampai)||range.sampai<range.dari||range.sampai>count||
+      range.total!==count||range.filterAktif!==home.filterAktif||!/^[a-f\d]{64}$/.test(range.sidikBaris))return false;
+    covered=range.sampai;
+  }
+  return covered===count;
+}
+
+function monthlyPayments(rows,owner,period,revenueCode,aggregate){
+  const payments=new Map(),references=new Set();
+  let displayed=false;
+  try{verifyHomeRowOwners(rows,{source:'bb',wp:owner});}catch{return null;}
+  for(const raw of rows){
+    if(!raw||typeof raw!=='object')return null;
+    const row=ledgerAnalysisRow(raw),isDisplayed=row!==raw;
+    displayed||=isDisplayed;
+    if(String(row.PeriodCode)!==period||isDisplayed&&!row.AccountingTypeCode||
+      row.TaxpayerAggregateIdentifier&&aggregate&&row.TaxpayerAggregateIdentifier!==aggregate)return null;
+    if(row.AccountingTypeCode!=='Payment')continue;
+    if(isDisplayed&&(!row.RevenueCode||!row.PaymentCode))return null;
+    if(String(row.RevenueCode)!==revenueCode||String(row.PaymentCode)!=='100')continue;
+    const status=ledgerCancellation(raw);
+    if(status==='cancelled')continue;
+    const amount=sourceAmount(row.Amount),reference=displayedLedgerId(row.ReferenceNumber??row.Referensi);
+    const record=displayedLedgerId(row.RecordId),transaction=displayedLedgerId(row['Nomor Transaksi']);
+    const key=record?JSON.stringify(['id',record]):isDisplayed&&transaction&&reference?
+      JSON.stringify(['tampilan',period,transaction,reference]):null;
+    if(status!=='active'||amount===null||amount<0||!Number.isSafeInteger(amount)||!key||payments.has(key)||
+      reference&&references.has(reference)||usesOtherCurrency(row)||isDisplayed&&!row.CurrencyCode&&!raw['Mata Uang'])return null;
+    if(reference)references.add(reference);
+    payments.set(key,amount);
+  }
+  return {payments,displayed};
+}
+
+export function ledgerPaymentEvidence(pkg,year,revenueCode) {
   const owner=normalizeId(pkg.manifest?.wp?.npwp);
-  if(!owner||pkg.report?.valid===false)return null;
-  const sources=[],payments=new Set(),references=new Set(),aggregates=new Set();
-  let value=0;
+  if(!owner||/^0+$/.test(owner)||pkg.report?.valid===false)return null;
+  const sources=[],payments=new Set(),aggregates=new Set();
+  let value=0,completeMonths=0;
   for(let i=1;i<=12;i++) {
     const month=String(i).padStart(2,'0'),period=month+month+year,path='bukubesar/'+year+'-'+month+'.json';
     const candidates=pkg.entries.filter(e=>e.path===path),entry=candidates[0];
-    if(candidates.length!==1||!monthIsComplete(pkg,entry,owner,year,month,period))return null;
+    if(candidates.length!==1||!ledgerRowsEvidence(pkg,entry,owner,year,month,period)||usesOtherCurrency(entry.cap,entry.cap.konteks))continue;
     const aggregate=entry.cap.payload?.TaxpayerAggregateIdentifier;
+    const rows=rowsOf(entry),observed=monthlyPayments(rows,owner,period,revenueCode,aggregate);
+    if(!observed)continue;
     if(aggregate)aggregates.add(aggregate);
-    for(const row of rowsOf(entry)) {
-      if(String(row.PeriodCode)!==period)return null;
-      if(row.AccountingTypeCode!=='Payment'||String(row.RevenueCode)!==revenueCode||String(row.PaymentCode)!=='100'||row.IsCancelled===true)continue;
-      const amount=sourceAmount(row.Amount);
-      const reference=row.ReferenceNumber&&JSON.stringify([period,row.ReferenceNumber]);
-      if(row.IsCancelled!==false||amount===null||amount<0||!row.RecordId||payments.has(row.RecordId)||
-        reference&&references.has(reference)||
-        usesOtherCurrency(row,entry.cap,entry.cap.konteks)||[row.TIN,row.NPWP,row.TaxpayerTin].filter(Boolean).some(v=>normalizeId(v)!==owner)||
-        row.TaxpayerAggregateIdentifier&&aggregate&&row.TaxpayerAggregateIdentifier!==aggregate)return null;
-      if(reference)references.add(reference);
-      payments.add(row.RecordId);value+=amount;
+    const fromHome=entry.cap.halamanSumber?.some(h=>h?.pencocokan?.dariBeranda);
+    if(ledgerTotalsVerified(pkg,entry)||
+      ledgerPageCountProven(entry,rows.length)&&(!(fromHome||observed.displayed)||homeLedgerCovered(entry,owner,period,rows.length)))completeMonths++;
+    for(const [id,amount] of observed.payments){
+      if(payments.has(id))return null;
+      payments.add(id);value+=amount;
     }
     sources.push(path);
   }
-  if(aggregates.size>1||!Number.isSafeInteger(value))return null;
-  return {value,count:payments.size,source:sources.join(' · ')};
+  if(!sources.length||aggregates.size>1||!Number.isSafeInteger(value))return null;
+  return {value:payments.size||completeMonths===12?value:null,count:payments.size,source:sources.join(' · '),
+    completeMonths,observedMonths:sources.length};
+}
+
+export function ledgerPayments(pkg,year,revenueCode){
+  const evidence=ledgerPaymentEvidence(pkg,year,revenueCode);
+  if(evidence?.completeMonths!==12)return null;
+  const {value,count,source}=evidence;
+  return {value,count,source};
 }
 
 export function installmentComparison(pkg,year,index) {
@@ -97,6 +156,6 @@ export function installmentComparison(pkg,year,index) {
   const parent=matches.length===1&&checkedCompanyEntry(pkg,matches[0],'induk');
   if(!parent||!line.source.startsWith(parent.path+' · '))return null;
   const payments=ledgerPayments(pkg,year,'411126');
-  if(!payments?.count||payments.value===line.amount)return null;
+  if(!payments||payments.value===line.amount)return null;
   return {id:line.id,value:payments.value,source:payments.source,note:'Jumlah transaksi pembayaran aktif KAP 411126 KJS 100 pada 12 masa buku besar, termasuk pemindahbukuan masuk yang tercatat sebagai pembayaran. Cocokkan pemanfaatan setoran dan satuan dengan SPT sebelum menetapkan kredit.'};
 }

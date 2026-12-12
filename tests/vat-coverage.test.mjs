@@ -69,6 +69,46 @@ test('owner, type, identifier, period, year and revision must match the selected
   assert.equal(row(vatCoverage(base,p),'A1').Status,'Kosong terverifikasi');
   assert.equal(row(vatCoverage(later,p),'A1').Status,'Cuplikan');
 });
+test('a failed observation labels only the same missing section and a completed retry supersedes it',()=>{
+  const f=form(),p=pkg(),original=f.parts.get('a1');
+  f.parts.delete('a1');
+  const type='VAT_VATR',note={docKey:JSON.stringify([id,type,f.period,f.version]),failed:true,keterangan:'Batas tunggu lampiran.',
+    cap:{konteks:{npwp:id,bagian:'a1',spt:{jenis:type,masa:f.period,pemb:f.version,recordId:f.id}}}};
+  const index={path:'spt/daftar.json',cap:{sumber:'sptdaftar',konteks:{npwp:id},bagianSptTeramati:[note]}};
+  p.entries=[index];
+  const status=()=>row(vatCoverage(f,p),'A1');
+  assert.equal(status().Status,'Gagal');
+  assert.match(status().Keterangan,/Batas tunggu lampiran.*spt\/daftar\.json/);
+  assert.equal(status()['Baris tersimpan'],null);
+  assert.equal(status()['Total menurut sumber'],null);
+  for(const change of [
+    n=>n.cap.konteks.npwp='0000000000000022',n=>n.cap.konteks.spt.recordId='other-spt',
+    n=>n.cap.konteks.spt.pemb=1,n=>n.cap.konteks.spt.masa='2026-02',n=>n.docKey='other-key',
+    n=>delete n.cap.konteks.spt.recordId,n=>n.failed=false
+  ]){
+    const other=structuredClone(note);change(other);index.cap.bagianSptTeramati=[other];
+    assert.equal(status().Status,'Belum ada');
+  }
+  index.cap.bagianSptTeramati=[note];
+  p.report.valid=false;assert.equal(status().Status,'Belum ada');
+  p.report.valid=true;
+  f.parts.set('a1',original);
+  assert.equal(status().Status,'Kosong terverifikasi');
+  const local=form(f.period,f.version,'cuplikan-'+'a'.repeat(64));
+  local.parts.delete('a1');
+  for(const entry of local.parts.values()){
+    entry.cap.konteks.cuplikanTampilan=true;
+    delete entry.cap.konteks.spt.recordId;
+    entry.cap.konteks.spt.nomor='BPE-FIKTIF';
+  }
+  const receiptNote=structuredClone(note);
+  delete receiptNote.cap.konteks.spt.recordId;
+  receiptNote.cap.konteks.spt.nomor='BPE-FIKTIF';
+  index.cap.bagianSptTeramati=[receiptNote];
+  assert.equal(row(vatCoverage(local,p),'A1').Status,'Gagal');
+  receiptNote.cap.konteks.spt.nomor='BPE-LAIN';
+  assert.equal(row(vatCoverage(local,p),'A1').Status,'Belum ada');
+});
 test('two official fictitious packages contain 72 versions and 72 successful but unpopulated C footers',async t=>{
   const folder=process.env.VERITAX_FIXTURES;if(!folder)return t.skip('Local fictitious archives are optional');
   let versions=0;

@@ -4,16 +4,27 @@ export const previewKind='spt-preview';
 const pageKind='spt-preview-page';
 export const sameScope=(a,b)=>a && b && ['wp','period','types','role','basis','letter','date','officer','nip'].every(k=>a[k]===b[k]);
 export const wholePreview=r=>Boolean(r?.fromFirst && r.toLast && !r.filtered && !r.note);
+export const submittedRowKey=row=>JSON.stringify(Object.entries(row).sort(([a],[b])=>a.localeCompare(b)));
 
 // Use column names as well as their values, including model and document identifiers.
 function rowKey(row){return JSON.stringify(Object.keys(row).sort().map(k=>[k,row[k]]));}
-export function coversRows(older,newer){
+export function coversRows(older,newer,identify=rowKey){
   const counts=new Map();
-  for(const rows of newer)for(const row of rows){const k=rowKey(row);counts.set(k,(counts.get(k)||0)+1);}
+  for(const rows of newer)for(const row of rows){const k=identify(row);counts.set(k,(counts.get(k)||0)+1);}
   for(const rows of older)for(const row of rows){
-    const k=rowKey(row),n=counts.get(k)||0;if(!n)return false;counts.set(k,n-1);
+    const k=identify(row),n=counts.get(k)||0;if(!n)return false;counts.set(k,n-1);
   }
   return true;
+}
+function submittedCoverageKey(row){
+  const action=row['Kolom 1'];
+  if(typeof action!=='string'||!/^(?:lihat spt)?$/i.test(action.trim()))return rowKey(row);
+  const fields={...row};
+  delete fields['Kolom 1'];
+  return rowKey(fields);
+}
+export function coversSubmittedRows(older,newer){
+  return coversRows(older,newer,submittedCoverageKey);
 }
 export function savedPages(records,draft){
   const byId=new Map(records.map(r=>[r.id,r])),pages=[];
@@ -59,7 +70,7 @@ export function previewWriter(records,scope,route,save){
   async function persist(report,final){
     const complete=wholePreview(report);
     if(!committed && prior && (prior.report.fromFirst && !report.fromFirst || !prior.report.filtered && report.filtered ||
-        wholePreview(prior.report) && (!final || !complete) || !coversRows(previous.map(p=>p.rows),fresh.map(p=>p.rows))))return false;
+        wholePreview(prior.report) && (!final || !complete) || !coversSubmittedRows(previous.map(p=>p.rows),fresh.map(p=>p.rows))))return false;
     const writes=fresh.slice(committed).map((data,i)=>({id:ids[committed+i],
       value:{kind:pageKind,draftId:id,generation,page:committed+i+1,data}}));
     if(!committed && prior)writes.push(...prior.pageIds.map(id=>({id,remove:true})));

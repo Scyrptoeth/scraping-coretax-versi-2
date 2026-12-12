@@ -60,13 +60,17 @@ export function worksheet(rows) {
   const keys = [...new Set(rows.flatMap(r => Object.keys(r)))];
   return [keys, ...rows.map(r => keys.map(k => typeof r[k] === 'object' && r[k] !== null ? serialize(r[k]) : r[k] ?? null))];
 }
-export function sptDay(value) {
+export function isoCalendarDay(value) {
   if (typeof value !== 'string') return '';
   const day = value.slice(0, 10);
-  // Legacy Coretax records can contain placeholder years such as 0001 and 1900.
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '1990-01-01') return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return '';
   const utc = new Date(day + 'T00:00:00Z');
   return Number.isFinite(utc.getTime()) && utc.toISOString().slice(0, 10) === day ? day : '';
+}
+export function sptDay(value) {
+  const day = isoCalendarDay(value);
+  // Legacy Coretax SPT records can contain placeholder years such as 0001 and 1900.
+  return day >= '1990-01-01' ? day : '';
 }
 const submittedFields=['ReturnDate','ReceiptDate','EnteredDate','DateOfSubmit'];
 const submittedField=row=>submittedFields.find(key=>sptDay(row?.[key]));

@@ -2,8 +2,10 @@ import {kbli} from '../catalog-data.js';
 import {kluZ} from '../klu-z.js';
 import {hierarchicalKlu,percentage} from '../klu-calculator.js';
 import {publicGuide} from '../probis-guide.js';
-import {rowsOf,worksheet} from './model.js';
-import {annualBusinessCodes,registeredCorrespondence} from './profile.js';
+import {getSpecialProbisProfile} from '../probis-special-catalog.js';
+import {worksheet} from './model.js';
+import {registeredCorrespondence} from './profile.js';
+import {businessSource} from './business-source.js';
 
 export const taxpayerKinds=['WP dengan beberapa kegiatan','Instansi pemerintah','Badan nirlaba'];
 // Excel retains at most 15 significant decimal digits in a numeric cell.
@@ -30,7 +32,8 @@ export function validateBusiness(value={}){
   if(value.reference!==undefined){
     const r=value.reference;
     if(!r||!['KLU Z','2020','2025'].includes(r.edition)||typeof r.code!=='string'||!/^(?:\d{5}|Z\d{4})$/.test(r.code)||!classify(r.code,r.edition))fail();
-    result.reference={code:r.code,edition:r.edition};
+    if(r.profile!==undefined&&!getSpecialProbisProfile(r.profile))fail();
+    result.reference={code:r.code,edition:r.edition,...(r.profile?{profile:r.profile}:{})};
   }
   if(value.activity!==undefined){
     const a=value.activity;
@@ -48,10 +51,8 @@ export function validateBusiness(value={}){
   return result;
 }
 
-export function businessSheets(pkg,year,work={},verified){
-  const registry=verified?.registry??(pkg.entries||[]).filter(e=>e.cap?.sumber==='klu'||/(?:^|\/)klu\.json$/i.test(e.path))
-    .flatMap(entry=>rowsOf(entry).filter(r=>r?.TradeClassificationCode).map(r=>({...r,'Berkas sumber':entry.path})));
-  const annual=verified?.annual??annualBusinessCodes(registry,[String(year)],String(pkg.manifest.dibuat||'').slice(0,10));
+export function businessSheets(pkg,year,work={},source=businessSource(pkg,year)){
+  const {registry=[],annual=[],guide:registered}=source||{};
   const identity=[['WP',pkg.manifest.wp?.nama],['NPWP',pkg.manifest.wp?.npwp],['Tahun pajak',String(year)]];
   const business=work.business||{},reference=business.reference,activity=business.activity;
   const forward='Padanan KBLI 2025 jika kode sumber KBLI 2020',reverse='Padanan KBLI 2020 jika kode sumber KBLI 2025';
@@ -61,7 +62,7 @@ export function businessSheets(pkg,year,work={},verified){
     const pairs=registeredCorrespondence(code);
     test.push([code,r.ActivityDescription,r.IsMainEconomicCode,r.ValidFrom,r.ValidTo,classify(code,'2020'),classify(code,'2025'),classify(code,'KLU Z'),r['Berkas sumber'],pairs[forward],pairs[reverse]]);
   }
-  if(!registry.length)test.push(['Paket belum memuat kode registrasi yang dapat dibaca.']);
+  if(!registry.length)test.push([source?.historyStatus||'Paket belum memuat kode registrasi yang dapat dibaca.']);
   test.push([],['KLU utama yang berlaku pada tahun pilihan']);
   if(annual.length)test.push(...worksheet(annual));else test.push(['Periode KLU utama belum dapat ditentukan dari registrasi.']);
   const picked=reference?[reference.code,classify(reference.code,reference.edition),'Pilihan petugas · '+reference.edition]:null;
@@ -81,17 +82,18 @@ export function businessSheets(pkg,year,work={},verified){
     }else test.push(['Hasil perhitungan',activityResult(activity.activities,activity.kind)]);
     test.push(['Simpulan petugas',activity.conclusion]);
   }else test.push(['Belum ada uji kegiatan yang disimpan untuk WP dan tahun ini.']);
-  const sources=picked?[picked]:(verified?.guide??annual.map(r=>[r.KLU,r.Uraian,r['Berkas sumber']]));
+  const sources=picked?[picked]:registered?[[registered.code,registered.description,registered.basis]]:[];
   const probis=[...identity,[],['KLU','Uraian','Dasar pilihan','Kode panduan','Alur kegiatan','Langkah pengujian','Sumber yang diperiksa']];
   const suggestions=[];
   for(const [code,title,basis] of sources){
-    const g=publicGuide(String(code));
+    const g=publicGuide(String(code),reference?.profile);
     probis.push([code,title,basis,g.code,g.flow,g.check,g.coretaxSources.join(', ')]);
     for(const [,name] of g.documents)suggestions.push([code,name]);
   }
   if(!sources.length)probis.push(['Pilih acuan kegiatan di Probis atau muat riwayat KLU utama dengan masa berlaku.']);
   if(suggestions.length)probis.push([],['KLU','Dokumen yang disarankan'],...suggestions);
   const requests=(work.indexDocuments||[]).filter(d=>d.probis);
-  if(requests.length)probis.push([],['Permintaan tersimpan','Indeks','KLU acuan','Dokumen','Status','Rujukan'],...requests.map(d=>['DOK.'+d.number,d.index,d.probis.klu,d.name,d.status,d.reference]));
+  if(requests.length)probis.push([],['Permintaan tersimpan','Indeks','KLU acuan','Dokumen','Status','Rujukan','Asal acuan','Prosedur','Langkah penelusuran'],
+    ...requests.map(d=>['DOK.'+d.number,d.index,d.probis.klu,d.name,d.status,d.reference,d.probis.edition,d.probis.procedure,d.probis.check]));
   return [{name:'Probis & Modus',rows:probis},{name:'Uji KLU',rows:test}];
 }

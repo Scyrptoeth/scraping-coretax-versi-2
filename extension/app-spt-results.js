@@ -1,6 +1,7 @@
 import {checkIdentity,normalizeId,reportSource,rowsOf} from './app-data.js';
 import {packagePath} from './app-package-entries.js';
-import {matchedSptDocument,matchSptVersions,planSptDetails} from './app-spt-plan.js';
+import {completeSubmittedDirectory,matchedSptDocument,matchSptVersions,planSptDetails} from './app-spt-plan.js';
+import {sameScope} from './app-spt-progress.js';
 import {filteredSptSource} from './app-spt-snapshots.js';
 import {readPackage,sha256} from './archive/package.js';
 
@@ -26,7 +27,9 @@ function sharedVersions(a,b){
 const portalIndex=e=>e.source==='sptdaftar' && e.proof?.indexScope==='Daftar SPT lintas masa' && e.proof.ownerEvidence==='Panel WP pada SPT Dilaporkan';
 export function verifiedIndexItems(items){return items.filter(portalIndex);}
 export async function readPreviousSptPackage(file,password,scope){
-  const {entries,manifest,report}=await readPackage(file,{password});
+  return validatePreviousSptPackage(await readPackage(file,{password}),scope);
+}
+export async function validatePreviousSptPackage({entries,manifest,report},scope){
   if(!report.valid || !report.minutesHasChecksum)throw Error('Pemeriksaan integritas paket gagal. Periksa berkas asli.');
   if(manifest.aplikasi!=='Scraping Coretax Versi 2' || !sameSptAssignment(resultAssignment(manifest),scope))
     throw Error('Pilih paket Versi 2 untuk WP, periode dan penugasan yang sama.');
@@ -54,9 +57,23 @@ function restoreEntry(entry,doc,scope,record){
       observations.length!==entry.pages.length || context.spt.jenis!==doc.type)return [];
   const sources=[],names=observations.map(p=>p?.metode);
   if(!names.every(n=>n===names[0]) || !['Tabel tampak','Satu halaman tampilan SPT','Ekspor lokal'].includes(names[0]))return [];
+  const representative=cap.cuplikanSpt?.utama,required=representative||entry.path;
+  if(representative && representative!==entry.path){
+    if(!/^sptisi\/pembanding\/[1-9]\d*\//.test(entry.path) || !record.entries.some(e=>e.path===representative && e.cap.cuplikanSpt?.pembanding?.includes(entry.path)))return [];
+  }
+  const receiptOnly=context.cuplikanTampilan&&!context.spt.recordId&&context.spt.nomor;
+  const localId=receiptOnly&&/^spt\/[^/]+\/[^/]+\/p\d+_(cuplikan-[a-f0-9]{64})\/[^/]+\.json$/.exec(required)?.[1];
   for(const [i,page] of entry.pages.entries()){
     const captured=observations[i];if(!captured || !page?.Payload)return [];
-    const proof=captured.pencocokan||{},count=reportSource(page);
+    const proof=captured.pencocokan||{},count=reportSource(page),bounds=proof.rentangTampilan;
+    if(bounds!=null){
+      const {first,last,total}=bounds;
+      if(!context.cuplikanTampilan || ![first,last,total].every(Number.isSafeInteger) ||
+          (count.rows ? first<1 || last>total || last-first+1!==count.rows : first!==0 || last!==0 || total!==0) ||
+          count.total!=null && count.total!==total)return [];
+      // The capture records a visible table's reported total in its paging evidence.
+      count.total=total;
+    }
     if(page.IsSuccessful===false || page.Errors?.length || !Number.isSafeInteger(captured.baris) || count.rows!==captured.baris ||
         captured.total!=null && captured.total!==count.total || entry.pages.length===1 && cap.total!=null && cap.total!==count.total ||
         !count.rows && !(page.Payload.TotalRecords===0 && proof.nolPadaSumber===true) || captured.jenisSpt!==doc.type)return [];
@@ -67,8 +84,11 @@ function restoreEntry(entry,doc,scope,record){
     try{checkIdentity(rows,scope.wp);}catch{return [];}
     const evidence={};
     for(const name of ['columns','owner','period'])if(Array.isArray(proof[name]) && proof[name].every(v=>typeof v==='string'))evidence[name]=proof[name];
-    for(const name of ['morePagesAvailable','nolPadaSumber','awalTampilan','akhirTampilan','filterTampilan'])if(typeof proof[name]==='boolean')evidence[name]=proof[name];
+    for(const name of ['morePagesAvailable','nolPadaSumber','awalTampilan','akhirTampilan','filterTampilan','statusBuktiDiperiksaUlang'])
+      if(typeof proof[name]==='boolean')evidence[name]=proof[name];
     if(typeof proof.urutan?.id==='string' && Number.isSafeInteger(proof.urutan.halaman))evidence.urutan={id:proof.urutan.id,halaman:proof.urutan.halaman};
+    if(bounds!=null)
+      evidence.rentangTampilan={first:bounds.first,last:bounds.last,total:bounds.total};
     if([page,page.Payload,page.Request,page.Payload?.Request].some(filteredSptSource))evidence.filterTampilan=true;
     const info={wp:scope.wp,period:scope.period,spt:doc.type,source:'sptisi',sptAssignment:scope,sptResultId:record.id,
       proof:{...evidence,hasilSebelumnya:{waktu:record.meta.dibuat,berkas:entry.path,halaman:i+1,...(record.manifestHash?{shaManifest:record.manifestHash}:{})}},
@@ -76,15 +96,10 @@ function restoreEntry(entry,doc,scope,record){
     if(context.cuplikanTampilan===true){
       if(names[0]==='Ekspor lokal' || !evidence.columns && names[0]==='Tabel tampak')return [];
       info.detailProof={recordId:context.spt.recordId||'',receipt:context.spt.nomor||'',period:doc.period,revision:doc.revision,
-        part,label:context.labelBagian||part,docKey:doc.key};
+        part,label:context.labelBagian||part,docKey:doc.key,...(localId?{localId}:{})};
     }else if(names[0]!=='Ekspor lokal')return [];
     const path=packagePath(info);
-    const representative=cap.cuplikanSpt?.utama;
-    if(representative && representative!==entry.path){
-      if(!/^sptisi\/pembanding\/[1-9]\d*\//.test(entry.path) || !record.entries.some(e=>e.path===representative && e.cap.cuplikanSpt?.pembanding?.includes(entry.path)))return [];
-    }
-    const required=representative||entry.path;
-    if(path!==required && !(context.cuplikanTampilan && !context.spt.recordId && context.spt.nomor && /^sptisi\/[a-f\d-]{36}\.json$/i.test(required)))return [];
+    if(path!==required && !(receiptOnly&&/^sptisi\/[a-f\d-]{36}\.json$/i.test(required)))return [];
     sources.push(info);
   }
   return sources.reduce((n,s)=>n+s.rows,0)===cap.baris?sources:[];
@@ -118,6 +133,7 @@ export function recoverSptResult(record,scope,options,items,liveItems){
   for(const index of oldIndex)for(const note of Array.isArray(index.cap.bagianSptTeramati)?index.cap.bagianSptTeramati:[]){
     const doc=matchedSptDocument(note,scope.wp,versions);
     if(doc && note.docKey===doc.key && typeof note.failed==='boolean' && typeof note.cap.konteks.bagian==='string')observed.push({docKey:doc.key,failed:note.failed,
+      ...(note.failed&&typeof note.keterangan==='string'&&note.keterangan?{keterangan:note.keterangan}:{}),
       cap:{konteks:{npwp:scope.wp,bagian:note.cap.konteks.bagian.toLowerCase(),spt:{recordId:doc.recordId,nomor:doc.receipt,jenis:doc.type,masa:doc.period,pemb:doc.revision}}}});
   }
   const legacyNotes=oldIndex.some(e=>e.cap.bagianSptTeramati?.length)?0:
@@ -125,6 +141,25 @@ export function recoverSptResult(record,scope,options,items,liveItems){
   const usedFiles=new Set(pages.map(p=>p.proof.hasilSebelumnya.berkas));
   const skippedFiles=record.entries.filter(e=>e.cap?.sumber==='sptisi' && !usedFiles.has(e.path)).length;
   return {pages,observed,legacyNotes,skippedFiles};
+}
+export function recoverSptForResume(record,scope,options,freshDirectory,existingItems=[]){
+  const directory=[...completeSubmittedDirectory(freshDirectory,scope.wp)];
+  if(!directory.length || directory.some(item=>item.period!==scope.period || !sameScope(item.previewBinding.scope,scope)))return null;
+  const recovered=recoverSptResult(record,scope,options,directory,directory);
+  const section=(key,part)=>JSON.stringify([key,part]);
+  const occupied=new Set(),observed=new Set();
+  for(const item of existingItems){
+    if(item.source==='sptisi' && item.detailProof && item.sptResultId!==record.id)
+      occupied.add(section(item.detailProof.docKey,item.detailProof.part));
+    for(const note of item.sptObservedParts||[]){
+      if(note.recoveryResultId!==record.id)observed.add(section(note.docKey,note.cap?.konteks?.bagian));
+    }
+  }
+  const pages=recovered.pages.filter(item=>!occupied.has(section(item.detailProof?.docKey,item.detailProof?.part)));
+  const used=new Set(pages.map(item=>item.proof.hasilSebelumnya.berkas));
+  return {...recovered,pages,skippedFiles:record.entries.filter(entry=>entry.cap?.sumber==='sptisi'&&!used.has(entry.path)).length,
+    observed:recovered.observed.filter(note=>!observed.has(section(note.docKey,note.cap.konteks.bagian)))
+      .map(note=>({...note,recoveryResultId:record.id}))};
 }
 export function remainingSptChecks(items,wp,opts){
   if(!opts.sumber?.includes('sptisi'))return [];

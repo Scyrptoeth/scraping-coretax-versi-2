@@ -2,7 +2,7 @@ import {box,button,el,field,showDialog} from './ui.js';
 
 export function rowNotes(pkg,table,rows){
   const positions=new WeakMap(rows.map((row,i)=>[row,i]));
-  return {title:'Catatan',control(row){
+  return {title:'Catatan baris',control(row){
     const key='scv2-row-note/'+JSON.stringify([pkg.formNamespace||pkg.fileKey,...table.origin(positions.get(row))]);
     const read=()=>localStorage.getItem(key)||'';
     const control=button('+',()=>{

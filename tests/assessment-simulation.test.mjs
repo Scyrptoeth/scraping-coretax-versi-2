@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {assessmentOutput,assessmentSheets,vatCascade} from '../extension/analisis/assessment-simulation.js';
+import {findingFromWorkRow,findingKey} from '../extension/analisis/findings.js';
+import {kkaLegacyKey} from '../extension/analisis/kka-potentials.js';
 import {assessLine,buildIndex} from '../extension/analisis/kkp-index.js';
 import {indexPackage} from '../extension/analisis/model.js';
 
@@ -28,6 +30,15 @@ test('VAT adjustments move a verified full credit forward and interest competes 
   assert.deepEqual(assessmentSheets(output).map(s=>s.name),['Simulasi','Kaskade PPN']);
   assert.equal(vatCascade(pkg,'2025',{rows:work.rows},index)[1].impact.total,undefined);
   const closed=work.rows.map(r=>({...r,review:'Terjelaskan'}));assert.equal(vatCascade(pkg,'2025',{rows:closed},index)[1].delta,0);
+});
+test('a dated index disposition takes precedence and older text-only dispositions remain readable',()=>{
+  const pkg=pack([month('01',7000,10000,0,-3000)]),year='2025',index=buildIndex(pkg,year);
+  const row=reviewed(index,'2025-01',9500),finding=findingFromWorkRow(row,year);
+  const textKey=findingKey(finding),stableKey=kkaLegacyKey(finding,year);
+  const revisedPk=dispositions=>vatCascade(pkg,year,{rows:[row],dispositions},index)[0].reviewPk;
+  assert.equal(revisedPk({[textKey]:'Tidak relevan'}),7000);
+  assert.equal(revisedPk({[textKey]:'Dalam pengujian',[stableKey]:'Terjelaskan'}),7000);
+  assert.equal(revisedPk({[textKey]:'Tidak relevan',[stableKey]:'Dalam pengujian'}),9500);
 });
 test('baseline differences, gaps, ambiguous latest versions, missing values and genuine zeros remain distinguishable',()=>{
   const pkg=pack([month('01',0,60,0,-60,{body:{DeliveryOfTaxableGoodsSubjectToVAT:{VAT:20}}}),

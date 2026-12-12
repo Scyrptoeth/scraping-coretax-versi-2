@@ -46,5 +46,6 @@ export function directFindings(pkg,year,work={},index={groups:[],byId:new Map()}
     'Kalender 2025 · '+directLaw.holidays2025,'Kalender 2026 · '+directLaw.holidays2026];
   const creditFacts=credits.facts.map(f=>({...f,key:'tl/credit/'+year+'/'+f.ruleId,sourceKey:'tl/credit/'+year+'/'+f.ruleId}));
   if(transfers.rows.length)notes.push('Tabel pemindahbukuan mencakup transaksi yang tanggal buku besarnya melewati batas umum dan alokasinya cocok dengan satu kewajiban. Cocokkan tanggal bayar pada BPN atau Bukti Pemindahbukuan. Periksa sebab pembetulan dan relaksasi sebelum menghitung sanksi. Jumlah ini tidak masuk total sanksi.');
-  return {tables:[credits.table,table,stp.table,...(transfers.rows.length?[transfers]:[])],totals,notes,facts:[...creditFacts,...stp.facts]};
+  return {tables:[credits.table,table,stp.table,...(transfers.rows.length?[transfers]:[])],totals,notes,
+    creditComparison:credits.table,paymentChecks:stp.paymentChecks,facts:[...creditFacts,...stp.facts]};
 }

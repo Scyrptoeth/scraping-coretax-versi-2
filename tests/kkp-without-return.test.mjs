@@ -42,6 +42,14 @@ test('OP without an annual return keeps third-party amounts separate until revie
   const assessed=assessLine(b8,{value:0,document:'K1',officer:'Penguji',note:'DPP telah ditelaah.'});
   assert.match(assessed.simpulan,/pembanding nol/);assert.equal(assessed.principal,null);
 });
+test('issued slips do not change KKP comparison figures based on third-party slips',()=>{
+  const pkg=fixture(),before=buildIndex(pkg,year);
+  const issued=table('bukti-potong-terbit/2025-04/BP21.json','bpterbit',
+    [record('umum',9000,900,{EmployeeTin:'0000000000000018',WitholderTin:id})],
+    {npwp:id,tahun:2025,masa:4,jenis:'BP21'},{WithholderTin:id,WithholdingSlipsType:'BP21'});
+  const after=buildIndex({...pkg,entries:[...pkg.entries,issued]},year);
+  assert.deepEqual(after.groups,before.groups);
+});
 test('a partial, filtered, wrong-owner or ambiguous annual list never establishes absence',()=>{
   for(const mutate of [
     p=>p.report.valid=false,p=>p.manifest.opsi.periode.from.m=2,p=>p.manifest.opsi.jenisSpt=['VAT_VATR'],

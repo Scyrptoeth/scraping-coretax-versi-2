@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {appendPackageEntry} from '../extension/app-package-entries.js';
-import {recoverSptResult,remainingSptChecks,resultAssignment,readPreviousSptPackage} from '../extension/app-spt-results.js';
+import {recoverSptForResume,recoverSptResult,remainingSptChecks,resultAssignment,readPreviousSptPackage} from '../extension/app-spt-results.js';
 import {planSptDetails} from '../extension/app-spt-plan.js';
 import {stageSptSource,finishSptSources} from '../extension/app-spt-snapshots.js';
-import {createPackage} from '../extension/archive/package.js';
+import {createPackage,sha256} from '../extension/archive/package.js';
 import {readZip,writeZip} from '../extension/archive/zip.js';
 
 const wp='0000000000000017',type='VAT_VATR',period='2025-01 s.d. 2025-12';
@@ -58,6 +58,70 @@ test('previous pages need matching assignment and current, live and stored direc
   assert.equal(recover(f,[f.list],[f.list,listed({...row,DocumentReceiptNumber:'KONFLIK'})]).pages.length,0);
   f.record.entries=f.record.entries.filter(e=>e.cap.sumber!=='sptdaftar');assert.equal(recover(f).pages.length,0);
 });
+test('ZIP resume requires a complete new directory and uses its current record, receipt and revision',()=>{
+  const {record,scope}=fixture();
+  const route='/returnsheets/id-ID/submitted-returnsheets/00000000-0000-4000-8000-000000000001';
+  const directory=(source=row)=>[{
+    ...listed(source),previewBinding:{scope,route},
+    proof:{...listed(source).proof,halamanDaftar:1,daftarPratinjau:{id:'baru',pages:1,rows:1,fromFirst:true,toLast:true}}
+  }];
+  const [page]=recoverSptForResume(record,scope,opts,directory()).pages;
+  assert.equal(page.sptResultId,record.id);
+  for(const change of [{RecordId:'baru'},{DocumentReceiptNumber:'BPE-BARU'},{ReturnSheetModel:'amendment 1'}]){
+    const result=recoverSptForResume(record,scope,opts,directory({...row,...change}));
+    assert.deepEqual(result.pages,[]);
+    assert.equal(result.skippedFiles,1);
+  }
+  assert.equal(recoverSptForResume(record,scope,opts,[listed()]),null);
+  const partial=directory();
+  partial[0].proof.daftarPratinjau.toLast=false;
+  assert.equal(recoverSptForResume(record,scope,opts,partial),null);
+  assert.equal(recoverSptForResume(record,{...scope,officer:'Petugas berbeda'},opts,directory()),null);
+});
+test('ZIP resume retains existing job pages and revalidates copies and observations from the same ZIP',()=>{
+  const f=fixture();
+  f.record.entries[0].cap.bagianSptTeramati=[{
+    docKey:f.doc.key,failed:true,keterangan:'Lampiran belum terbaca.',
+    cap:{konteks:{...f.entry.cap.konteks,bagian:'a2'}}
+  }];
+  const current=[{
+    ...f.list,
+    previewBinding:{scope:f.scope,route:'/returnsheets/id-ID/submitted-returnsheets/00000000-0000-4000-8000-000000000001'},
+    proof:{...f.list.proof,halamanDaftar:1,daftarPratinjau:{id:'baru',pages:1,rows:1,fromFirst:true,toLast:true}}
+  }];
+  const result=recoverSptForResume(f.record,f.scope,opts,current);
+  assert.equal(result.pages.length,1);
+  assert.equal(result.observed[0].recoveryResultId,f.record.id);
+  const alreadyRecovered=[...result.pages,{...current[0],sptObservedParts:result.observed}];
+  const repeated=recoverSptForResume(f.record,f.scope,opts,current,alreadyRecovered);
+  assert.equal(repeated.pages.length,1);
+  assert.equal(repeated.observed.length,1);
+  const currentJob=[f.source,{...current[0],sptObservedParts:[{...result.observed[0],recoveryResultId:undefined,failed:false}]}];
+  const occupied=recoverSptForResume(f.record,f.scope,opts,current,currentJob);
+  assert.equal(occupied.pages.length,0);
+  assert.equal(occupied.observed.length,0);
+});
+test('previous receipt-only captures retain the verified local archive key and page evidence',async()=>{
+  const f=fixture(),directory={...row};
+  delete directory.RecordId;
+  const list=listed(directory),doc=planSptDetails({wp,period:range,items:[list]}).documents[0];
+  const localId='cuplikan-'+await sha256(JSON.stringify([wp,doc.key,doc.receipt]));
+  const source={...f.source,detailProof:{...f.source.detailProof,docKey:doc.key,recordId:'',localId,receipt:doc.receipt},
+    proof:{...f.source.proof,statusBuktiDiperiksaUlang:true,rentangTampilan:{first:1,last:1,total:1}}};
+  const entries=new Map();
+  appendPackageEntry(entries,list,wp);
+  const entry=appendPackageEntry(entries,source,wp);
+  f.list=list;
+  f.record.entries=[...entries.values()];
+  const restored=recover(f).pages;
+  assert.equal(restored.length,1);
+  assert.equal(restored[0].detailProof.localId,localId);
+  assert.equal(restored[0].detailProof.recordId,'');
+  assert.equal(restored[0].proof.statusBuktiDiperiksaUlang,true);
+  assert.deepEqual(restored[0].proof.rentangTampilan,{first:1,last:1,total:1});
+  entry.path=entry.path.replace('/2025-01/','/2025-02/');
+  assert.equal(recover(f).pages.length,0);
+});
 test('partial, filtered and verified zero keep their own evidence; mismatched rows, counts, paths and missing comparisons are excluded',()=>{
   for(const mutate of [e=>{e.pages[0].Payload.Data[0].NPWP='0000000000000028';},e=>{e.pages[0].Payload.Data[0]['ID SPT']='salah';},
     e=>{e.cap.baris++;},e=>{e.cap.halamanSumber[0].baris++;},e=>{e.cap.konteks.spt.pemb=1;},e=>{e.cap.konteks.spt.nomor='lain';},
@@ -74,13 +138,35 @@ test('partial, filtered and verified zero keep their own evidence; mismatched ro
   assert.equal(recover(f).pages[0].rows,0);
 });
 test('structured observations preserve failures without rows and the new audit names only previously known, still unresolved parts',()=>{
-  const f=fixture(),note={docKey:f.doc.key,failed:true,cap:{konteks:{...f.entry.cap.konteks,bagian:'a2'}}};
+  const f=fixture(),note={docKey:f.doc.key,failed:true,keterangan:'Batas tunggu lampiran.',cap:{konteks:{...f.entry.cap.konteks,bagian:'a2'}}};
   f.record.entries[0].cap.bagianSptTeramati=[note,{...note,docKey:'dokumen-lain'}];
   note.extra='unused';const restored=recover(f);assert.equal(restored.observed.length,1);
   assert.equal(restored.observed[0].cap.konteks.bagian,'a2');assert.equal(restored.observed[0].extra,undefined);
+  assert.equal(restored.observed[0].keterangan,note.keterangan);
   const items=[{...f.list,sptResultId:'contoh',sptObservedParts:restored.observed},...restored.pages];
   const [check]=remainingSptChecks(items,wp,opts);assert.match(check.pesan,/a2/);assert.doesNotMatch(check.pesan,/induk/);
   assert.deepEqual(remainingSptChecks(items,wp,{...opts,sumber:['sptdaftar']}),[]);
+});
+test('the visible SPT range supplies the stored total when response rows omit it',()=>{
+  const f=fixture();
+  const bounds={first:1,last:1,total:1};
+  const groups=new Map(),source={...f.source,total:1,proof:{...f.source.proof,rentangTampilan:bounds}};
+  appendPackageEntry(groups,f.list,wp);
+  const entry=appendPackageEntry(groups,source,wp);
+  f.record.entries=[...groups.values()];
+  const [saved]=recover(f).pages;
+  assert.equal(saved.total,1);
+  assert.deepEqual(saved.proof.rentangTampilan,bounds);
+  assert.equal(planSptDetails({wp,period:range,items:[f.list,saved]}).counts.readyParts,1);
+  const observation=entry.cap.halamanSumber[0];
+  observation.total=2;
+  assert.equal(recover(f).pages.length,0);
+  observation.total=1;
+  observation.pencocokan.rentangTampilan={...bounds,last:2};
+  assert.equal(recover(f).pages.length,0);
+  observation.pencocokan.rentangTampilan=bounds;
+  entry.pages[0].Payload.TotalRecords=2;
+  assert.equal(recover(f).pages.length,0);
 });
 test('a shorter or disagreeing new capture preserves the previous verified whole section and its competing evidence',()=>{
   const f=fixture(),[prior]=recover(f).pages,group=new Map(),out=new Map(),checks=[];

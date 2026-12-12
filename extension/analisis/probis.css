@@ -1,0 +1,52 @@
+@media screen {
+  .probis-page{max-width:1250px;margin-inline:auto}
+  .probis-heading{margin-block:0 1rem}
+  .probis-heading h1{margin:0;font-size:1.45rem}
+  .probis-panel{display:grid;gap:1rem}
+  .probis-filters{display:flex;align-items:end;flex-wrap:wrap;gap:.6rem .8rem}
+  .probis-picker{display:grid;gap:.7rem}
+  .probis-picker-main,.probis-picker-filters{display:flex;align-items:end;flex-wrap:wrap;gap:.65rem .8rem}
+  .probis-picker-main .field{flex:1 1 18rem;min-width:0}
+  .probis-picker-main select{width:100%;min-width:0;text-overflow:ellipsis}
+  .probis-picker-filters .field{flex:0 1 27rem;min-width:14rem}
+  .probis-picker-filters .label{align-items:stretch;flex-direction:column}
+  .probis-picker :is(.label,.field),.probis-filters :is(.label,.field){font-weight:600}
+  .probis-picker :is(select,input),.probis-filters select{font-weight:400}
+  .probis-picker-filters .hint{margin:0;padding-bottom:.3rem}
+  .probis-selection{margin:.55rem 0;color:var(--link);font-weight:600}
+  .probis-history{margin-top:.75rem;padding-top:.7rem;border-top:1px solid var(--border);overflow-wrap:anywhere}
+  .probis-history :is(h3,p){margin-bottom:.25rem}
+  .probis-notes{padding:.7rem .85rem;background:var(--pale);border-radius:7px}
+  .probis-workspace{display:grid;grid-template-columns:minmax(12rem,17.5%) minmax(0,1fr);align-items:start;gap:1rem}
+  .probis-index{position:sticky;top:calc(46px + 1rem);display:grid;gap:2px;border-left:2px solid var(--border);padding-left:.55rem}
+  .probis-index-title{margin:0;padding:.25rem .45rem;font-weight:700;color:var(--muted)}
+  .probis-index-link,.probis-text-button{background:transparent;color:var(--link);border:0;text-align:left;justify-content:flex-start}
+  .probis-index-link{padding:.36rem .5rem}
+  .probis-text-button{padding:0;text-decoration:underline;text-underline-offset:.16em}
+  .probis-index-link:hover,.probis-index-link:focus-visible{background:var(--pale)}
+  .probis-content{display:grid;gap:1rem}
+  .probis-content h2{scroll-margin-top:calc(46px + 1rem)}
+  .probis-content h2:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+  .probis-content .probis-notes+h3{margin-top:.8rem}
+  .probis-overview{max-width:85ch;font-size:1.04rem;line-height:1.6}
+  .probis-profile-title{color:var(--text);overflow-wrap:anywhere}
+  .probis-stages,.probis-context{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 1rem}
+  .probis-stages{padding-left:1.6rem}
+  .probis-stages li{border-left:2px solid var(--border);padding:.35rem .65rem}
+  .probis-stages li::marker{font-weight:700;color:var(--link)}
+  .probis-context{padding:.7rem 0;border-block:1px solid var(--border)}
+  .probis-context dt,.probis-checks dt{font-weight:700}
+  .probis-context dd,.probis-checks dd{margin:.15rem 0 .4rem}
+  .probis-checks>div,.probis-reference,.probis-lead{padding:.55rem 0;border-bottom:1px solid var(--border)}
+  .probis-reference:last-child,.probis-lead:last-child{border-bottom:0}
+  .probis-reference p{margin:.15rem 0 .25rem}
+  .probis-filters .label{flex-direction:column;align-items:stretch}
+  .probis-filters input[type=search]{width:16rem}
+  .probis-filters+.hint{margin-block:.6rem}
+  .probis-lead-title{display:flex;align-items:baseline;gap:.4rem .8rem;flex-wrap:wrap}
+  .probis-lead-title h3{margin:0}
+  .probis-source-status{font-size:.86rem;color:var(--text);border:1px solid var(--border);border-radius:4px;padding:.08rem .4rem}
+  .probis-activity{display:grid;grid-template-columns:minmax(6rem,.7fr) minmax(9rem,1fr) minmax(13rem,1.15fr) auto;align-items:end;gap:.6rem;margin:.65rem 0}
+  .probis-content .stack{grid-template-columns:minmax(0,1fr)}
+  .probis-content .stack>button{justify-self:start}
+}

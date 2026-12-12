@@ -30,6 +30,49 @@ function ledger(p,period,records,annual=false){
 }
 const payment=(id,date,amount,extra={})=>({RecordId:id,PostingDate:date,Amount:amount,IsCancelled:false,PeriodCode:'01012025',AccountingTypeCode:'Payment',...extra});
 
+test('L1b balance subtotals require agreement with the reported totals before reaching KKA',()=>{
+  const p=pkg(),statement=company(p,'2025',0,'L1b').L1bFormData;
+  statement.L1bAssets={AC1101:12,AC1122:30,AC1401:15,AC1499:null,AC1523:50,AC1524:7,AC1700:100};
+  statement.L1bLiabilitiesAndEquity={AC2102:13,AC2228:7,AC2301:25,AC2999:45,AC3299:55};
+  const measure=label=>row(kkaFigures(p,'2025'),'5.3',label);
+  assert.equal(measure('Aset lancar')[1],57);
+  assert.match(measure('Aset lancar').at(-1),/AC1101.*AC1499.*AC1700/);
+  assert.equal(measure('Aset tidak lancar')[1],43);
+  assert.equal(measure('Utang lancar')[1],20);
+  assert.equal(measure('Modal kerja')[1],37);
+  delete statement.L1bLiabilitiesAndEquity.AC2301;
+  statement.L1bLiabilitiesAndEquity.AC2999=20;
+  assert.equal(measure('Utang lancar')[1],20);
+  statement.L1bAssets.AC1700=99;
+  assert.equal(measure('Aset lancar')[1],null);
+  assert.equal(measure('Aset tidak lancar')[1],null);
+  assert.equal(measure('Utang lancar')[1],20);
+  assert.equal(measure('Modal kerja')[1],null);
+  statement.L1bLiabilitiesAndEquity.AC2228='?';
+  assert.equal(measure('Utang lancar')[1],null);
+});
+
+test('L1b inventory components and reconciled L1a trade balances flow into ratios and cash flow',()=>{
+  const p=pkg(),older=company(p,'2024',0,'L1b').L1bFormData,current=company(p,'2025').L1aFormData;
+  delete older.L1bAssets.AC1401;
+  Object.assign(older.L1bAssets,{AC1402:6,AC1403:4,AC1404:5,AC1405:99});
+  current.L1aAssets={AC1101:12,AC1122:33,AC1123:null,AC1401:13,AC1501:42,AC1700:100};
+  current.L1aLiabilitiesAndEquity={AC2102:15,AC2103:null,AC2301:30,AC2999:45,AC3299:55};
+  const figures=()=>kkaFigures(p,'2025');
+  const result=figures();
+  assert.equal(row(result,'4.2','Perputaran persediaan')[2],15/80*365);
+  assert.match(row(result,'4.2','Perputaran persediaan').at(-1),/AC1402.*AC1403.*AC1404/);
+  assert.equal(row(result,'4.2','Umur piutang usaha')[3],33/200*365);
+  assert.match(row(result,'4.2','Umur piutang usaha').at(-1),/AC1123 kosong.*AC1700/);
+  assert.equal(row(result,'5.3','Perkiraan arus kas operasi')[1],40);
+  assert.match(result.sheet.rows.find(r=>r[0]==='Perubahan utang usaha').at(-1),/AC2103 kosong.*AC2999/);
+  current.L1aAssets.AC1700=99;
+  assert.equal(row(figures(),'4.2','Umur piutang usaha')[3],null);
+  assert.equal(row(figures(),'5.3','Perkiraan arus kas operasi')[1],null);
+  older.L1bAssets.AC1404=null;
+  assert.equal(row(figures(),'4.2','Perputaran persediaan')[2],null);
+});
+
 test('compares latest corporate statements, keeps signs, exposes ratio inputs and reconciles six cash-flow components',()=>{
   const p=pkg();company(p,'2024');const b=company(p,'2025',1);company(p,'2025',0);
   b.L1aFormData.L1aAssets.AC1122=33;b.L1aFormData.L1aAssets.AC1401=13;
@@ -218,6 +261,48 @@ test('payroll compares direct gross fields or the verified monthly slips, applyi
   const observed=row(partial,'4.1','Subtotal bruto PPh 21');
   assert.deepEqual(observed.slice(1,5),[null,10,null,null]);assert.match(observed.at(-1),/11\/12 masa/);
   assert.deepEqual(row(partial,'4.1','Penerima unik PPh 21').slice(1,5),[null,1,null,null]);
+});
+
+test('an excluded December amendment is distinguished from a verified zero recipient count',()=>{
+  const p=pkg();
+  for(let i=1;i<=12;i++)add(p,'PPH2126','2025-'+String(i).padStart(2,'0'),0,[],'l1a');
+  add(p,'PPH2126','2025-12',0,[{TIN:owner,Status:'NORMAL'}],'l1b-a1');
+  add(p,'PPH2126','2025-12',1,[],'l1a');
+  const amendment=add(p,'PPH2126','2025-12',1,[],'l1b-a1');
+  const recipients=()=>row(kkaFigures(p,'2025'),'4.1','Penerima penghasilan');
+  assert.equal(recipients()[2],0);
+  amendment.pages[0].Payload={Data:[{TIN:owner,Status:'AMENDMENT'}],TotalRecords:1};
+  amendment.cap.total=1;
+  assert.equal(recipients()[2],null);
+  assert.match(recipients().at(-1),/1 baris pembetulan dikecualikan/);
+});
+
+test('KKA counts recipients from fully read payroll tables and keeps unclear months outside the annual result',()=>{
+  const p=pkg();
+  function displayed(period,records,part='l1a'){
+    const e=add(p,'PPH2126',period,0,records,part),f=p.forms.find(f=>f.period===period);
+    Object.assign(e.cap,{lengkap:false,baris:records.length,halamanSumber:[{metode:'Tabel tampak',pencocokan:{
+      awalTampilan:true,akhirTampilan:true,nolPadaSumber:!records.length,urutan:{id:'tabel-uji',halaman:1}
+    }}]});
+    Object.assign(e.cap.konteks,{cuplikanTampilan:true,spt:{npwp:owner,recordId:f.id,jenis:'ICT_WITR',masa:period,pemb:0}});
+    return e;
+  }
+  const visible=(id,status)=>({'NIK/NPWP':id,STATUS:status,'PENGHASILAN BRUTO (Rp)':'1.000,00'});
+  for(let m=1;m<=12;m++){
+    const period='2025-'+String(m).padStart(2,'0');
+    displayed(period,m===12?[]:[visible(owner,'Normal'),visible(other,'Pembetulan')]);
+  }
+  const yearEnd=displayed('2025-12',[visible(owner,'Normal'),visible('0000000000000017','Pembetulan')],'l1b-a1');
+  const view=()=>kkaFigures(p,'2025');
+  assert.equal(row(view(),'4.1','Penerima penghasilan PPh 21')[2],2);
+  assert.match(row(view(),'4.1','Penerima penghasilan PPh 21').at(-1),/cuplikan.*l1b-a1\.json/i);
+  assert.equal(row(view(),'4.1','Penghasilan bruto PPh 21')[2],null);
+  yearEnd.pages[0].Payload.Data[0].STATUS='';
+  assert.equal(row(view(),'4.1','Penerima penghasilan PPh 21')[2],null);
+  assert.deepEqual(row(view(),'4.1','Penerima unik PPh 21').slice(1,5),[null,2,null,null]);
+  yearEnd.pages[0].Payload.Data[0].STATUS='Normal';
+  yearEnd.cap.halamanSumber[0].pencocokan.filterTampilan=true;
+  assert.equal(row(view(),'4.1','Penerima penghasilan PPh 21')[2],null);
 });
 
 test('personal returns keep personal values, corporate measures stay empty, and mixed types do not cross-fill',()=>{

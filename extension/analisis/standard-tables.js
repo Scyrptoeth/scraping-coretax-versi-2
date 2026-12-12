@@ -1,6 +1,6 @@
 import {flatten,rowsOf,typeNames} from './model.js';
 import {combinedLedger} from './ledger-table.js';
-import {fieldLabel,fieldValue,presentRows,sourceLabel} from './display-fields.js';
+import {attachmentLabel,fieldLabel,fieldValue,issuedWithholdingFieldLabel,issuedWithholdingFile,presentRows,sourceLabel} from './display-fields.js';
 import {isSptList,periodLabel} from '../app-package-entries.js';
 import {sptListContext} from '../app-spt-plan.js';
 import {periodTitle,sptFieldLabel,sptFieldValue} from './spt-forms.js';
@@ -8,14 +8,16 @@ import {sources} from '../app-data.js';
 
 const order=['BADAN','OP','PPH2126','UNIFIKASI','PPN','PPN-PEMUNGUT'];
 const titles={bb:'Transaksi per berkas buku besar',bbtotal:'Total buku besar per periode',bbsaldo:'Saldo buku besar seluruh periode',
-  bplawan:'Bukti potong dari lawan transaksi',pbb:'Objek pajak (PBB)',sptdaftar:'Daftar SPT dilaporkan',sptarsip:'Daftar SPT diarsipkan'};
+  bplawan:'Bukti potong dari lawan transaksi',bpterbit:'Bukti potong yang diterbitkan WP',
+  pbb:'Objek pajak (PBB)',sptdaftar:'Daftar SPT dilaporkan',sptarsip:'Daftar SPT diarsipkan'};
 const clean=text=>String(text||'').replace(/\s+/g,' ').trim();
 function partInfo(type,part,entry){
   if(part==='induk')return {key:part,name:'Induk per masa dan versi'};
   const group=type==='BADAN'&&/^l9-([123])-\d+$/.exec(part);
   if(group)return {key:'l9-'+group[1],name:['','L9 Tabel 1 · Harta berwujud','L9 Tabel 2 · Bangunan','L9 Tabel 3 · Harta tak berwujud'][group[1]]};
   const label=clean(entry.cap.label).split(' · ').at(-1);
-  return {key:part,name:label&&!label.includes('.json')?label.replace(/:\s*/,' · '):'Lampiran '+part.toUpperCase()};
+  const named=label&&!label.includes('.json')&&!/^(?:induk dan )?lampiran(?: spt)?$/i.test(label);
+  return {key:part,name:named?label.replace(/:\s*/,' · '):attachmentLabel(type,part)};
 }
 function mainAmounts(row){
   const result={};
@@ -46,13 +48,17 @@ function formRows(group){
 }
 function sourceTableRows(members){
   const records=[],context=[];
+  const issued=members[0]?.entry.cap.sumber==='bpterbit';
   for(const {entry} of members){
     const period=/^bukubesar-total\/(\d{4})-(setahun|0[1-9]|1[0-2])\.json$/.exec(entry.path);
     const slip=/^bukti-potong-lawan\/(\d{4})\/([\w-]+)\.json$/i.exec(entry.path);
+    const issue=issued&&issuedWithholdingFile(entry.path);
     for(const row of rowsOf(entry)){
       let info={};
       if(period)info={Periode:period[2]==='setahun'?'Setahun '+period[1]:periodTitle(period[1]+'-'+period[2])};
       if(slip)info={Tahun:slip[1],'Jenis bukti potong':slip[2]};
+      if(issue)info={'Masa pengambilan':periodTitle(issue.period),'Jenis bukti potong':issue.kind,
+        'Cakupan berkas':entry.cap.lengkap===true?'Ditandai lengkap':'Perlu diperiksa','Berkas sumber':entry.path};
       if(isSptList(entry.cap.sumber)){
         const {form,period,revision,typeConflict}=sptListContext(row);
         info={'Jenis SPT':form&&!typeConflict?fieldValue('ReturnSheetTypeCode',form):null,
@@ -61,7 +67,8 @@ function sourceTableRows(members){
       context.push(info);records.push(row);
     }
   }
-  const translated=presentRows(records,{label:k=>k==='ReturnSheetTypeCode'?'Jenis SPT pada sumber':fieldLabel(k),filledOnly:true});
+  const label=issued?issuedWithholdingFieldLabel:k=>k==='ReturnSheetTypeCode'?'Jenis SPT pada sumber':fieldLabel(k);
+  const translated=presentRows(records,{label,filledOnly:true});
   return translated.map((row,i)=>withContext(context[i],row));
 }
 function ledgerRows(ledger,showFlags){
@@ -95,11 +102,13 @@ export function standardTables(pkg){
   for(const entry of pkg.entries){
     const code=entry.cap.sumber;
     if(!Object.hasOwn(sources,code)||['sptisi','tabelumum','info'].includes(code))continue;
+    if(code==='bpterbit'&&!issuedWithholdingFile(entry.path))continue;
     add('sumber:'+code,'lain',titles[code]||sources[code],{entry},rowsOf(entry).length);
   }
   const others=[...groups.values()];
   for(const g of others){
     g.title=g.name;g.rows=()=>sourceTableRows(g.members);
+    if(g.id==='sumber:bpterbit')g.note='Periksa status bukti dan cakupan berkas sebelum menjumlahkan angka.';
   }
   const ledger=combinedLedger(pkg.entries,{includeAnnual:true});
   if(ledger){

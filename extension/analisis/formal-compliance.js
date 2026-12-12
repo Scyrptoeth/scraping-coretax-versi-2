@@ -1,11 +1,15 @@
 import {afterWeekend,receiptFields,returnCodes,sptDay,submittedDay,typeNames} from './model.js';
+import {inPeriod,rangeIsValid} from '../app-spt-plan.js';
 import {fieldValue} from './display-fields.js';
 import {packageLedger} from './profile.js';
 import {filingPeriod,submittedReturnRows} from './profile-filing.js';
+import {confirmedAbsentPeriods} from './indicative-source.js';
+import {listedReturns} from './return-source.js';
 
 const months=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
 const monthlyIncomeTax=new Set(['411121','411124','411125','411126']);
 const namesByCode=new Map(Object.entries(returnCodes).map(([type,code])=>[code,typeNames[type]]));
+const directoryTypes=['PPN','PPH2126','UNIFIKASI','PPN-PEMUNGUT','BADAN','OP'];
 function lateDays(date,due){
   return date&&due?Math.max(0,(Date.parse(date)-Date.parse(due))/86400000):null;
 }
@@ -39,6 +43,12 @@ export function filingAndPaymentReport(pkg,year){
     addFiling(type,label,meta,submittedDay(meta),sptDay(meta.ExpectedReturnDate),meta['Berkas sumber'],'Daftar pelaporan');
   }
   const filings=rows.slice(2);
+  const directory=filingDirectoryMatrix(pkg,String(year));
+  if(directory.rows.length){
+    rows.push([],['Versi pada daftar SPT dilaporkan'],
+      ['Jika ada pembetulan, sel menunjukkan versi tertinggi yang terbaca. Cakupan rekaman SPT ditampilkan pada tabel berikutnya.'],
+      ['Jenis SPT',...months,'Tahunan','Berkas daftar SPT'],...directory.rows);
+  }
   rows.push([],['Versi SPT yang tersedia dalam paket'],['Jenis SPT',...months]);
   const kindPeriods=new Map();
   for(const f of forms){
@@ -76,7 +86,36 @@ export function filingAndPaymentReport(pkg,year){
     rows.push([String(r.PeriodCode),r.AccountingTypeCode,r.RevenueCode,r.ReferenceNumber??r.Referensi,-r.Amount,
       Number.isFinite(r.AmountLeft)?-r.AmountLeft:null,status,r['Berkas sumber']]);
   }
-  return {rows,filings};
+  return {rows,filings,directoryGaps:directory.gaps};
+}
+
+function filingDirectoryMatrix(pkg,year){
+  const rows=[],gaps=[];
+  if(pkg.report?.valid===false)return {rows,gaps};
+  const opts=pkg.manifest?.opsi,range=opts?.periode;
+  const inScope=(month,annual)=>!rangeIsValid(range)||
+    inPeriod({year:Number(year),first:month,last:month},annual,range);
+  if(!inScope(1,true))return {rows,gaps};
+  const dir={...pkg,entries:pkg.entries.filter(entry=>!entry.pages.some(page=>page?.Errors?.length))};
+  for(const type of directoryTypes){
+    const code=returnCodes[type],annual=type==='BADAN'||type==='OP';
+    const listed=listedReturns(dir,year,code);
+    if(!listed.size&&!opts?.jenisSpt?.includes(code))continue;
+    const absent=annual?new Set():confirmedAbsentPeriods(pkg,year,type);
+    const paths=new Set(absent.size?['spt/daftar.json']:[]);
+    function cell(period){
+      const records=listed.get(period)||[];
+      for(const record of records)paths.add(record.path);
+      if(!records.length)return absent.has(period)?'Tidak ada pada daftar lengkap':'Belum dapat dipastikan';
+      if(records.some(record=>record.version===null))return 'Versi belum diketahui';
+      return version(Math.max(...records.map(record=>record.version)));
+    }
+    const monthly=months.map((_,i)=>annual||!inScope(i+1,false)?null:cell(year+'-'+String(i+1).padStart(2,'0')));
+    if(absent.size)gaps.push([typeNames[type],absent.size]);
+    const annualCell=annual?cell(year):null;
+    rows.push([typeNames[type],...monthly,annualCell,[...paths].join(' · ')||null]);
+  }
+  return {rows,gaps};
 }
 
 function version(value){

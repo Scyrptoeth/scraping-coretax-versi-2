@@ -48,6 +48,7 @@ try{
   await holder.getByText(/2 butir disertakan\. 0 butir indikatif dikeluarkan/).waitFor();
   await holder.getByRole('button',{name:'KKA',exact:true}).click();
   assert.equal(await scope.inputValue(),'all');
+  await holder.locator('.work-aside summary').filter({hasText:/^Usulan$/}).click();
   await holder.getByLabel('Usulan dan alasan').fill('Tindak lanjut sintetis');
   await scope.selectOption('verified');
   const doc=await readZip(await exportFile('Word'));

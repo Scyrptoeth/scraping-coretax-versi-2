@@ -61,6 +61,34 @@ test('identification and property tables keep string identifiers and show each s
   const property=sections.find(s=>s.id==='pbb').blocks[0].rows[0];assert.equal(property.NOP,'0051');assert.equal(property['Luas objek'],0);
 });
 
+test('profile separates a proved empty certificate register from a missing or partial source',()=>{
+  const blocks=entries=>profileSections({...pkg,entries}).find(section=>section.id==='identitas').blocks;
+  const certificate=entry('sertel',[]);
+  Object.assign(certificate.cap,{lengkap:true,baris:0,total:0});
+  Object.assign(certificate.pages[0].Payload,{TotalRecords:0});
+  assert.equal(blocks([certificate])[1].empty,'Sumber mencatat 0 baris.');
+  assert.equal(blocks([])[1].empty,'Berkas sumber belum tersedia di paket.');
+  certificate.pages[0].IsSuccessful=false;
+  assert.equal(blocks([certificate])[1].empty,'Kelengkapan data dari sumber ini belum terkonfirmasi.');
+  const shownCertificate=entry('sertel',[{'Jenis Sertifikat':'Sertifikat fiktif','Berlaku dari':'2 Mei 2024',Status:'Expired'}]);
+  const shownDocument=entry('dokumen',[{'NOMOR DOKUMEN':'0017','TANGGAL DOKUMEN':'3 Januari 2024','JUDUL DOKUMEN':'Surat uji','NOMOR KASUS':'0043'}]);
+  const [,certs,docs]=blocks([shownCertificate,shownDocument]);
+  assert.deepEqual(certs.rows[0],{'Jenis sertifikat':'Sertifikat fiktif','Berlaku dari':'02-05-2024',Status:'Kedaluwarsa','Berkas sumber':shownCertificate.path});
+  assert.deepEqual(docs.rows[0],{Tanggal:'03-01-2024',Judul:'Surat uji','Nomor surat':'0017','Nomor kasus':'0043','Berkas sumber':shownDocument.path});
+});
+
+test('visible document dates are read as day, month and year in the register and timeline',()=>{
+  const docs=entry('dokumen',[
+    {'TANGGAL DOKUMEN':'03/01/2024','JUDUL DOKUMEN':'Surat uji'},
+    {'TANGGAL DOKUMEN':'31/04/2024','JUDUL DOKUMEN':'Tanggal tidak sah'}
+  ]);
+  const sections=profileSections({...pkg,entries:[docs]});
+  assert.deepEqual(sections.find(s=>s.id==='identitas').blocks[2].rows.map(r=>r.Tanggal),['03-01-2024',null]);
+  assert.deepEqual(sections.find(s=>s.id==='waktu').rows.map(r=>[r.Tanggal,r.Keterangan,r['Berkas sumber']]),[
+    ['2024-01-03','Surat uji',docs.path]
+  ]);
+});
+
 test('registration display date and current group support PKP and registration timeline',()=>{
   const registration={'Jenis Pajak':'PPN','Kelompok pendaftaran':'Terdaftar untuk Jenis Pajak Berikut',
     'Tanggal Pendaftaran':'02-01-2025'};

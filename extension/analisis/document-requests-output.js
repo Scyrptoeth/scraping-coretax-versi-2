@@ -1,9 +1,26 @@
 import {documentStatuses,validateIndexDocuments} from './kkp-index.js';
+import {publicGuide} from '../probis-guide.js';
+import {getSpecialProbisProcedure} from '../probis-special-catalog.js';
 import {documentIndexLabel,documentTaxes,duplicateRequest,inspectionTypes,registeredDocumentBusiness,requestOutput,requestSource,
   suggestedRequests,targetOptions,validateDocumentScope} from './document-requests-output-model.js';
 import {clearIndexDocument,markEdit,nextIndexDocumentNumber} from './team-work.js';
 import {printOutput} from './drafts.js';
+import {sourceText,userMessage} from './display-fields.js';
 import {box,button,card,detail,el,exportSheets,field,notice,select,showDialog} from './ui.js';
+
+export function probisSourceDetails(source){
+  if(!source)return {};
+  const guide=getSpecialProbisProcedure(source.procedure)||publicGuide(source.klu);
+  const edition=source.edition.endsWith(' Coretax')?source.edition+' (edisi belum diketahui)':source.edition;
+  return {'KLU acuan':source.klu,'Edisi klasifikasi':edition,'Tahun pajak':source.year,
+    'Prosedur Probis':guide.title,'Langkah penelusuran':source.check,
+    'Saran dari Probis':guide.documents.find(([id])=>id===source.document)?.[1]||''};
+}
+function requestSourceLabel(doc){
+  if(!doc.probis)return requestSource(doc);
+  const details=probisSourceDetails(doc.probis);
+  return 'ProBis · '+details['Prosedur Probis']+' · KLU '+details['KLU acuan']+' ('+details['Edisi klasifikasi']+')';
+}
 
 export function renderDocumentRequestsOutput(target,state,work,index){
   const pkg=state.pkg,wp=pkg.manifest.wp||{},year=String(state.year);
@@ -44,7 +61,7 @@ export function renderDocumentRequestsOutput(target,state,work,index){
       if(JSON.stringify(scope())===JSON.stringify(after))return;
       work.documentScope=after;markEdit(work,'documentScope','sp2',before,after);
       live.textContent='Cakupan SP2 tersimpan dalam sesi.';drawSuggestions();
-    }catch(e){notice(e.message,true);}
+    }catch(e){notice(userMessage(e),true);}
   }
   function edit(saved){
     const form=el('form'),inputs={},status=el('p',null,'error');
@@ -52,7 +69,7 @@ export function renderDocumentRequestsOutput(target,state,work,index){
     function control(key,label,type){
       const input=el(type==='textarea'?'textarea':'input');
       if(type!=='textarea')input.type=type;
-      input.value=saved?.[key]||'';input.required=key==='name';inputs[key]=input;
+      input.value=key==='reference'?sourceText(saved?.reference||''):saved?.[key]||'';input.required=key==='name';inputs[key]=input;
       return field(label,input);
     }
     let chosen=saved?.index||'SP2/UMUM',docStatus=saved?.status||'Saran';
@@ -63,18 +80,19 @@ export function renderDocumentRequestsOutput(target,state,work,index){
       select(documentStatuses,docStatus,v=>docStatus=v,'Status permintaan'),control('date','Tanggal diminta','date'),
       control('received','Tanggal diterima','date'),control('due','Tenggat khusus dokumen','date'),
       control('reference','Rujukan bukti','text'),control('notes','Catatan dokumen','textarea')),status,save);
-    if(saved)form.prepend(el('p','Asal dokumen · '+requestSource(saved),'hint'));
+    if(saved)form.prepend(el('p','Asal dokumen · '+requestSourceLabel(saved),'hint'));
     form.onsubmit=event=>{
       event.preventDefault();
       try{
         checkContext();
         const values=Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,input.value.trim()]));
+        if(saved?.reference&&inputs.reference.value===sourceText(saved.reference))values.reference=saved.reference;
         const candidate={...saved,...values,index:chosen,number:saved?.number??nextIndexDocumentNumber(work),status:docStatus};
         const existing=duplicateRequest(docs(),candidate);
         if(existing)throw Error('Dokumen ini sudah tercatat sebagai DOK.'+existing.number+'.');
         commit([candidate]);document.getElementById('dialog').close();refresh();
         live.textContent='DOK.'+candidate.number+' tersimpan dalam sesi. Pilih Unduh berkas kerja untuk menyimpannya ke berkas.';
-      }catch(error){status.textContent=error.message;}
+      }catch(error){status.textContent=userMessage(error);}
     };
     showDialog(saved?'Ubah DOK.'+saved.number:'Tambah dokumen',form);
   }
@@ -83,7 +101,7 @@ export function renderDocumentRequestsOutput(target,state,work,index){
       try{
         checkContext();clearIndexDocument(work,doc.number);document.getElementById('dialog').close();
         refresh();live.textContent='DOK.'+doc.number+' dihapus dari daftar permintaan.';
-      }catch(e){notice(e.message,true);}
+      }catch(e){notice(userMessage(e),true);}
     });
     showDialog('Hapus permintaan dokumen',box('',el('p','Hapus DOK.'+doc.number+' · '+doc.name+' dari berkas kerja ini?'),
       box('toolbar',button('Batal',()=>document.getElementById('dialog').close()),confirm)));
@@ -97,7 +115,7 @@ export function renderDocumentRequestsOutput(target,state,work,index){
       }
       if(changes.length)commit(changes);
       refresh();live.textContent=changes.length+' saran ditambahkan ke daftar permintaan.';
-    }catch(e){notice(e.message,true);}
+    }catch(e){notice(userMessage(e),true);}
   }
   function drawSuggestions(){
     const items=suggestedRequests(index,scope(),year,work.business,registered),selected=new Set();
@@ -109,7 +127,7 @@ export function renderDocumentRequestsOutput(target,state,work,index){
       if(!existing)remaining.push(item);
       check.onchange=()=>{if(check.checked)selected.add(item);else selected.delete(item);add.disabled=!selected.size;};
       const label=el('label',null,'schedule-condition');
-      label.append(check,document.createTextNode(item.name+' · '+requestSource(item)+(existing?' · DOK.'+existing.number:'')));
+      label.append(check,document.createTextNode(item.name+' · '+requestSourceLabel(item)+(existing?' · DOK.'+existing.number:'')));
       choices.append(box('',label));
     }
     const all=button('Tambahkan semua saran yang tampil',()=>addSuggestions(remaining));all.disabled=!remaining.length;
@@ -137,7 +155,10 @@ export function renderDocumentRequestsOutput(target,state,work,index){
     documents.forEach((doc,i)=>{
       const tr=el('tr'),actions=el('td');
       actions.append(button('Ubah DOK.'+doc.number,()=>edit(doc)),button('Hapus',()=>confirmRemoval(doc)));
-      tr.append(actions,...rows[i+1].map(text=>el('td',text||'—')));tbody.append(tr);
+      tr.append(actions,...rows[i+1].map((text,column)=>{
+        const label=rows[0][column]==='Sumber saran'?requestSourceLabel(doc):sourceText(text);
+        return el('td',label||'—');
+      }));tbody.append(tr);
     });
     table.append(thead,tbody);records.append(box('scroll',table));
   }

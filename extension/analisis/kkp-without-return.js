@@ -1,5 +1,6 @@
 import {normalizeId} from '../app-data.js';
 import {listRowType} from '../app-package-entries.js';
+import {withholdingCoverageVerified} from '../withholding-coverage.js';
 import {payloads,rowsOf,typeNames} from './model.js';
 
 const sourceKinds=['BP21','BPA1','BPA2','BPPU','BPCY'];
@@ -95,7 +96,8 @@ function availableSlips(entries,id,year,failed){
        ['TaxPeriod','WithholderTin','WithholdingSlipsNumber','WithholdingSlipsStatus'].some(k=>payload[k]!=null&&payload[k]!=='')){
       warn(consistent?kind:'','Periksa WP, tahun, jenis dan filter pada '+entry.path+'.');continue;
     }
-    if(!completeTable(entry))warn(kind,'Cakupan belum lengkap pada '+entry.path+'.');
+    const complete=entry.cap.buktiCakupanBuktiPotong?withholdingCoverageVerified(entry,id):completeTable(entry);
+    if(!complete)warn(kind,'Cakupan belum lengkap pada '+entry.path+'.');
     rowsOf(entry).forEach((row,i)=>{
       const location=entry.path+' · baris '+(i+1),period=text(row.TaxPeriodCode);
       if(!matchesId(id,[row.EmployeeTin,row.IncomeRecipientTin])||yearOf(period)!==year||row.FiscalYear!=null&&text(row.FiscalYear)!==year){

@@ -30,13 +30,13 @@ export function directBusinessDay(day){
   return null;
 }
 export function paymentDeadline(type,period){
-  if(!['PPN','PPH2126','UNIFIKASI'].includes(type)||!/^20\d\d-(?:0[1-9]|1[0-2])$/.test(period)||period<'2025-01')return null;
+  if(!['PPN','PPH2126','UNIFIKASI','PPH25'].includes(type)||!/^20\d\d-(?:0[1-9]|1[0-2])$/.test(period)||period<'2025-01')return null;
   const [year,month]=period.split('-').map(Number);
   const day=type==='PPN'?new Date(Date.UTC(year,month+1,0)):new Date(Date.UTC(year,month,15));
   return directBusinessDay(iso(day));
 }
 export function directRelief(type,period,event,day){
-  if(!['PPN','PPH2126','UNIFIKASI'].includes(type)||!sptDay(day))return '';
+  if(!(['PPN','PPH2126','UNIFIKASI'].includes(type)||type==='PPH25'&&event==='payment')||!sptDay(day))return '';
   if(event==='filing'&&type==='PPH2126'&&period==='2025-12'&&day<='2026-02-28')return directLaw.december;
   const early=['2025-01','2025-02','2025-03'].indexOf(period);
   if(early<0||event==='payment'&&early!==0)return '';

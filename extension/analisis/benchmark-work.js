@@ -1,7 +1,13 @@
-import {annualRatios,fiscalMeasures} from './peer-analysis.js';
-import {worksheet} from './model.js';
+import {normalizeId} from '../app-data.js';
+import {annualRatios,fiscalMeasures,taxpayerId} from './peer-analysis.js';
+import {rowsOf,worksheet} from './model.js';
+import {calculateCompanyIncomeTax,supportsCompanyTaxYear,supportsFacilityTurnover} from './company-income-tax.js';
+import {usesOtherCurrency} from './return-source.js';
+import {sourceAmount} from './withholding-forms.js';
 
 export const benchmarkMetrics=fiscalMeasures.map(([code])=>code.toUpperCase());
+export const benchmarkTaxMethods=[['','Tarif simulasi tetap'],['ordinary','Pasal 17'],['facility','Pasal 31E']];
+const taxMethods=new Map(benchmarkTaxMethods);
 const text=v=>typeof v==='string'&&v.trim()?v.trim():null;
 const scopeCode=/^(?:\d{2,5}|Z\d{1,4})$/;
 const key=r=>JSON.stringify([r.metric,r.name,r.source,r.year,r.klu]);
@@ -21,10 +27,42 @@ export function validateBenchmark(input=[]){
       if(!Number.isFinite(row.taxRate)||row.taxRate<0||row.taxRate>=100||!text(row.taxRateSource))
         fail('Skenario NPM memerlukan tarif simulasi antara 0 dan kurang dari 100 persen, serta rujukan tarif.');
       Object.assign(norm,{taxRate:row.taxRate,taxRateSource:row.taxRateSource.trim()});
+      if(row.taxRegime){
+        if(!taxMethods.has(row.taxRegime))fail('Pilih dasar penghitungan tambahan PPh yang tersedia.');
+        norm.taxRegime=row.taxRegime;
+        if(row.taxRegime==='facility'){
+          if(!supportsFacilityTurnover(row.grossTurnover)||!text(row.grossTurnoverSource))
+            fail('Isi peredaran bruto sampai Rp50 miliar dan rujukannya untuk simulasi Pasal 31E.');
+          Object.assign(norm,{grossTurnover:row.grossTurnover,grossTurnoverSource:row.grossTurnoverSource.trim()});
+        }
+      }
     }
     if(seen.has(key(norm)))fail('Rasio, KLU, tahun, sumber, dan nama skenario berulang.');
     seen.add(key(norm));return norm;
   });
+}
+
+function benchmarkIncomeTax(base,ref,delta){
+  const inputs=ref.taxRegime?{'Dasar tambahan PPh':taxMethods.get(ref.taxRegime),
+    ...(ref.taxRegime==='facility'?{'Peredaran bruto Pasal 31E (Rp)':ref.grossTurnover,'Rujukan peredaran bruto':ref.grossTurnoverSource}:{})}:{};
+  if(delta===null)return {inputs,gap:null,note:''};
+  const increment=Math.max(0,base.values.sales.value*delta/100);
+  if(!ref.taxRegime)return {inputs,gap:increment*ref.taxRate/(100-ref.taxRate),note:''};
+  if(!supportsCompanyTaxYear(base.year))return {inputs,gap:null,note:'Penghitungan Pasal 17 dan 31E tersedia sejak tahun pajak 2022.'};
+  const entry=base.form?.parts.get('induk');
+  const body=rowsOf(entry)[0],main=body?.MainFormData;
+  const taxable=sourceAmount(main?.TaxableIncome),owner=taxpayerId(base.pkg);
+  if(!base.complete||base.form?.laterListed||usesOtherCurrency(body,main,entry?.cap,entry?.cap?.konteks)||
+    !Number.isSafeInteger(taxable)||taxable<0||[body?.TIN,main?.TIN].filter(Boolean).some(id=>normalizeId(id)!==owner)||
+    [body?.TaxPeriodYear,main?.TaxYear].filter(Boolean).some(year=>String(year)!==base.year))
+    return {inputs,gap:null,note:'PKP rupiah pada induk versi terakhir belum dapat dipastikan.'};
+  const adjusted=Math.floor(taxable+increment/(1-ref.taxRate/100));
+  if(!Number.isSafeInteger(adjusted))return {inputs,gap:null,note:'Hasil rupiah di luar ketelitian angka.'};
+  const calculate=taxableIncome=>calculateCompanyIncomeTax(base.year,{taxableIncome,regime:ref.taxRegime,grossTurnover:ref.grossTurnover});
+  const before=calculate(taxable),after=calculate(adjusted);
+  return {gap:after.tax-before.tax,note:'',inputs:{...inputs,'PKP sumber (Rp)':taxable,'PKP simulasi dibulatkan (Rp)':after.rounded,
+    'PPh pembanding sebelum simulasi (Rp)':before.tax,'PPh pembanding setelah simulasi (Rp)':after.tax,
+    'Berkas dan isian PKP':entry.path+' · MainFormData.TaxableIncome'}};
 }
 
 export function benchmarkAnalysis(pkg,year,references=[]){
@@ -40,18 +78,19 @@ export function benchmarkAnalysis(pkg,year,references=[]){
   });
   const scenarios=validateBenchmark(references).map(ref=>{
     const wp=base.ratios[ref.metric.toLowerCase()],applies=Boolean(base.klu.code&&base.klu.code.startsWith(ref.klu)),delta=applies&&wp!==null?ref.target-wp:null;
+    const npm=ref.metric==='NPM'?benchmarkIncomeTax(base,ref,delta):null;
     let gap=null,note='';
     if(!applies)note=base.klu.code?'KLU WP di luar cakupan acuan.':'KLU WP belum dapat ditentukan.';
     else if(delta===null)note='Rasio WP belum dapat dihitung.';
     else if(ref.metric==='CTTOR')gap=Math.max(0,amounts.sales.value*ref.target/100-amounts.tax.value);
-    else if(ref.metric==='NPM')gap=Math.max(0,amounts.sales.value*delta/100)*ref.taxRate/(100-ref.taxRate);
+    else if(npm)({gap,note}=npm);
     else note='Selisih rasio disajikan untuk pemeriksaan kegiatan.';
     const rounded=gap===null?null:Math.round(gap);
     if(gap!==null&&!Number.isSafeInteger(rounded))note='Hasil rupiah di luar ketelitian angka.';
     return {Skenario:ref.name,Rasio:ref.metric,'Tahun data acuan':ref.year,'KLU cakupan':ref.klu,'WP (%)':wp,
       'Acuan (%)':ref.target,'Selisih (poin persen)':delta,'Tarif simulasi (%)':ref.taxRate??null,
       'PPh tambahan simulasi (Rp)':Number.isSafeInteger(rounded)?rounded:null,'Rujukan acuan':ref.source,
-      'Rujukan tarif':ref.taxRateSource||'',Keterangan:note};
+      'Rujukan tarif':ref.taxRateSource||'',Keterangan:note,...npm?.inputs};
   });
   return {year,form:base.form,klu:base.klu,ratios,scenarios,reason};
 }
@@ -61,7 +100,8 @@ function benchmarkRows(pkg,analysis){
   const rows=[['Benchmark sektoral dan simulasi tax gap'],['Nama WP',pkg.manifest.wp?.nama],['NPWP',pkg.manifest.wp?.npwp],['Tahun SPT',analysis.year],
     ['Versi SPT',form?form.version===0?'Normal':'Pembetulan '+form.version:null],['KLU WP',klu.code],['Dasar KLU',klu.basis,klu.path],
     [],...worksheet(ratios),[],['Simulasi terhadap acuan'],['CTTOR','Peredaran × CTTOR acuan dikurangi PPh terutang. Selisih positif dibulatkan ke rupiah.'],
-    ['NPM','Kelebihan NPM acuan atas NPM WP × peredaran × tarif ÷ (1 − tarif). Tarif dan rasio dipakai sebagai pecahan.']];
+    ['NPM','Ubah selisih margin setelah pajak menjadi tambahan laba sebelum pajak dengan membagi (selisih × penjualan) dengan (1 − tarif simulasi).'],
+    ['NPM Pasal 17 atau 31E','Tambahkan laba tersebut ke PKP sumber. Hitung selisih PPh sebelum dan sesudah dengan dasar tarif yang dipilih.']];
   if(scenarios.length)rows.push(...worksheet(scenarios));else rows.push(['Belum ada acuan sektoral yang dimasukkan untuk WP dan tahun ini.']);
   rows.push(['Penggunaan','Setiap skenario dihitung sendiri dan dapat ditelusuri ke rujukannya. Nilai simulasi terpisah dari pokok hasil pengujian.']);
   return rows;
@@ -89,7 +129,7 @@ export function kkaBenchmarkAppendix(pkg,year,references=[]){
     const outcome=Number.isFinite(s['PPh tambahan simulasi (Rp)'])?'Rp '+displayValue.format(s['PPh tambahan simulasi (Rp)']):'';
     rows.push([s.Skenario+' · '+s.Rasio,
       ['Acuan '+percent(s['Acuan (%)']),outcome,s.Keterangan].filter(Boolean).join(' · '),
-      ['KLU '+s['KLU cakupan'],s['Tahun data acuan'],s['Rujukan acuan'],s['Rujukan tarif']].filter(Boolean).join(' · ')]);
+      ['KLU '+s['KLU cakupan'],s['Tahun data acuan'],s['Rujukan acuan'],s['Rujukan tarif'],s['Dasar tambahan PPh'],s['Rujukan peredaran bruto']].filter(Boolean).join(' · ')]);
   }
   rows.push(['Penggunaan','Pembanding risiko','Nilai simulasi terpisah dari rekap pokok pajak.']);
   return {title,rows,workbook:{name:title,rows:benchmarkRows(pkg,analysis)}};

@@ -27,7 +27,17 @@ try {
   const page=await context.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin+'/app.html');
+  await page.locator('.top-nav [data-page="results"]').click();
   await page.getByText('Belum ada hasil penarikan.').waitFor();
+  await page.locator('.top-nav [data-page="capture"]').click();
+  await page.locator('#ids').fill('0000000000000001');
+  await page.locator('#officer').fill('Petugas Fiktif');
+  await page.locator('#next').click();
+  const assets=await page.evaluate(async()=>{
+    const fonts=await document.fonts.load('16px DM');
+    return {fonts:fonts.map(font=>font.status),images:[...document.images].map(img=>[img.getAttribute('src'),img.naturalWidth>0])};
+  });
+  assert.deepEqual(assets,{fonts:['loaded'],images:[['brand.svg',true],['clarity.svg',true]]});
   await page.locator('#year-start').selectOption('2021');
   await page.locator('#year-end').selectOption('2025');
   assert.equal(await page.locator('#period-info').innerText(),'Periode terpilih · 2021-01 s.d. 2025-12');

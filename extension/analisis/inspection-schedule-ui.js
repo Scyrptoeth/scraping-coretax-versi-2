@@ -1,6 +1,7 @@
 import {buildSchedule,scheduleSource,validateSchedule} from './inspection-schedule.js';
 import {markEdit} from './team-work.js';
 import {printOutput} from './drafts.js';
+import {userMessage} from './display-fields.js';
 import {box,button,card,el,exportSheets,field,notice,select} from './ui.js';
 
 const types=[['lengkap','Pemeriksaan lengkap'],['terfokus','Pemeriksaan terfokus'],['spesifik','Pemeriksaan spesifik'],
@@ -104,7 +105,7 @@ export function renderInspectionSchedule(target,state,work){
       results.replaceChildren(rows.length?scheduleTable(rows):el('p','Isi tanggal pada dokumen untuk menampilkan tahap dan tenggat.'));
     }catch(error){
       preview=null;save.disabled=excel.disabled=print.disabled=true;
-      problem.textContent=error.message;problem.hidden=false;status.textContent='';
+      problem.textContent=userMessage(error,'Jadwal belum dapat dihitung. Periksa tanggal dan lama perpanjangan.');problem.hidden=false;status.textContent='';
       rules.replaceChildren();results.replaceChildren();
     }
   }

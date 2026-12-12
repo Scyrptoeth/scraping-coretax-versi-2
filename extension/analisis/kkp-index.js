@@ -1,4 +1,5 @@
-import {differenceCell,numericReference,sheetLink} from '../archive/table.js';
+import {differenceCell,numericReference,sheetLink,signedSumCell} from '../archive/table.js';
+import {normalizeId} from '../app-data.js';
 import {probisRequestKey,probisSourceFields,validatedProbisSource} from '../probis-guide.js';
 import {compare, rowsOf, typeNames, worksheet} from './model.js';
 import {filingAndPaymentRows} from './formal-compliance.js';
@@ -12,13 +13,16 @@ import {temporaryFindingsSheet} from './temporary-findings.js';
 import {findingReportSheet,packageFindingReports} from './finding-report.js';
 import {rateSourceLabel} from './rate-updates.js';
 import {withoutReturnIndices} from './kkp-without-return.js';
+import {monthlyWithoutReturnGroups} from './kkp-monthly-without-return.js';
+import {calculateCompanyIncomeTax,companyTaxDescription,supportsCompanyTaxYear} from './company-income-tax.js';
 import {workAuditRows} from './team-work.js';
-import {findingKey,findingRows,findingsFor} from './findings.js';
+import {findingFromWorkRow,findingReview,findingRows,findingsFor,reviewOptions} from './findings.js';
 import {sourceProblem,listedReturns,revisionProblem,taxCodes,usesOtherCurrency} from './return-source.js';
 import {projectWithholdingTax,withholdingParentIdentityProblem} from './kkp-withholding-tax.js';
 import {sourceAmount,withholdingSnapshot} from './withholding-forms.js';
 import {companySupportWorksheet} from './kkp-company-controls.js';
 import {validateDocumentOrigin} from './document-requests-output-model.js';
+import {displayedVatInvoice} from './vat-invoice.js';
 
 // Each rule names an explicit value on the SPT. Empty or nonnumeric source cells stay empty.
 const annualCompany=[
@@ -70,20 +74,25 @@ const additionalVatBases=[['N.4','Penyerahan kepada Pemungut PPN','DomesticDeliv
 const articleBases=[['E.2.1','22','PPh Pasal 22'],['G.2.1','23','PPh Pasal 23'],['K.2.1','4(2)','PPh Pasal 4 ayat (2)']];
 const given=v=>v!==null&&v!==undefined&&v!=='';
 const payrollKey='Form1A.GrossIncome',payrollTotal='TotalGrossIncomeAndIncomeTaxBorneByGovernmentAndIncomeTaxWithheld.GrossIncome';
-const payrollFields=['Form1A.'+payrollTotal,'Form1B.'+payrollTotal,
-  'Form3.Article21GrossIncomeAndIncomeTaxWithheld.GrossIncome','Form3.Article21GrossIncomeAndIncomeTaxBorneByGovernment.GrossIncome'];
+const payrollFields=[
+  ['L-I A','Form1A.'+payrollTotal],['L-I B','Form1B.'+payrollTotal],
+  ['L-III · PPh 21 dipotong','Form3.Article21GrossIncomeAndIncomeTaxWithheld.GrossIncome'],
+  ['L-III · PPh 21 ditanggung pemerintah','Form3.Article21GrossIncomeAndIncomeTaxBorneByGovernment.GrossIncome']
+];
 
 function declaredPayrollGross(pkg,form,entry,row){
   const legacy=readValue(row,payrollKey);
   if(Number.isFinite(legacy))return {amount:legacy,source:payrollKey,topic:'Penghasilan bruto pada Form 1A'};
-  const source=payrollFields.join(' + '),topic='Penghasilan bruto PPh Pasal 21 pada induk';
+  const source=payrollFields.map(([,field])=>field).join(' + '),topic='Penghasilan bruto PPh Pasal 21 pada induk';
   const problem=sourceProblem(pkg,form,'induk',entry)||withholdingParentIdentityProblem(pkg,form,entry,row);
   if(problem)return {source,topic,reason:problem};
   if(usesOtherCurrency(form.meta,entry.cap,entry.cap?.konteks,entry.pages[0]?.Payload,row,row.Form1A,row.Form1B,row.Form3))
     return {source,topic,reason:currencyIssue};
-  const parts=payrollFields.map(field=>sourceAmount(readValue(row,field)));
-  if(parts.some(n=>n===null))return {source,topic,reason:'Sebagian bruto L-I A, L-I B atau Pasal 21 pada L-III belum tersedia.'};
-  return {amount:parts.reduce((a,b)=>a+b,0),source,topic};
+  const components=payrollFields.map(([label,field])=>({Uraian:label,Masa:form.period,Pembetulan:form.version,
+    Nilai:sourceAmount(readValue(row,field)),Sumber:pathText(entry.path,field)}));
+  const missing=components.filter(item=>item.Nilai===null);
+  if(missing.length)return {source,topic,components,reason:'Bruto belum tersedia pada '+missing.map(item=>item.Uraian).join(', ')+'.'};
+  return {amount:components.reduce((sum,item)=>sum+item.Nilai,0),source,topic,components};
 }
 
 function ranges(positions){
@@ -246,10 +255,17 @@ export function buildIndex(pkg,year) {
   for(const form of pkg.forms.filter(f=>f.year===String(year))){
     if(form.type==='UNIFIKASI')months22.add(form.period);
     if(form.type==='PPH2126'&&pkg.report?.valid!==false){
-      for(const item of withholdingSnapshot(form,pkg.manifest.wp)){
-        if(!['A21IncomeTaxWithheld','A26IncomeTaxWithheld'].includes(item.key)||!Number.isFinite(item.value))continue;
-        snapshots.push({Masa:form.period,'Pembetulan SPT':form.version,Uraian:item.label,
-          'Nilai yang terlihat (Rp)':item.value,Sumber:pathText(item.path,item.source)});
+      const fields=withholdingSnapshot(form,pkg.manifest.wp);
+      const pph21=fields.find(item=>item.key==='A21IncomeTaxWithheld');
+      const pph26=fields.find(item=>item.key==='A26IncomeTaxWithheld');
+      if(pph21||pph26){
+        const amount21=pph21?.value??null,amount26=pph26?.value??null;
+        const missing=[amount21===null?'PPh 21':'',amount26===null?'PPh 26':''].filter(Boolean);
+        snapshots.push({Masa:form.period,'Pembetulan SPT':form.version,'PPh 21 dipotong (Rp)':amount21,'PPh 26 dipotong (Rp)':amount26,
+          'Jumlah pada cuplikan (Rp)':missing.length?null:sourceAmount(amount21+amount26),
+          Cakupan:missing.length?missing.join(' dan ')+' belum terbaca':'Dua nilai terbaca pada cuplikan',
+          'Sumber PPh 21':pph21?pathText(pph21.path,pph21.source):'',
+          'Sumber PPh 26':pph26?pathText(pph26.path,pph26.source):''});
       }
     }
     const period=form.type+'/'+form.period;
@@ -354,13 +370,27 @@ export function buildIndex(pkg,year) {
       }
     }
     if(row){
-      for(const [ref,title,topic,field] of formFields[form.type]||[])add(ref,title,topic,entry,field,readValue(row,field));
+      for(const [ref,title,topic,field] of formFields[form.type]||[]){
+        const line=add(ref,title,topic,entry,field,readValue(row,field));
+        if(form.type==='BADAN'&&ref==='B.11'&&supportsCompanyTaxYear(form.year)){
+          const env=entry.pages[0]?.Payload??entry.pages[0],owner=normalizeId(pkg.manifest.wp?.npwp),main=row.MainFormData;
+          if(!revisionProblem(registrations.BADAN.get(form.period)||[],versions,form)&&!sourceProblem(pkg,form,'induk',entry)&&
+            env?.IsFound!==false&&[env?.TIN,row.TIN,main?.TIN].filter(Boolean).every(id=>normalizeId(id)===owner)&&
+            (main?.TaxYear==null||String(main.TaxYear)===form.year)&&
+            !usesOtherCurrency(form.meta,entry.cap,entry.cap.konteks,env,row,main))line.companyTaxCalculator=true;
+        }
+      }
       if(form.type==='PPH2126'&&(Object.hasOwn(row,'Form1A')||entry.cap?.lengkap===true)){
         const basis=declaredPayrollGross(pkg,form,entry,row);
-        const reason=revisionProblem(registrations.PPH2126.get(form.period)||[],versions,form)||basis.reason;
+        const revisionIssue=revisionProblem(registrations.PPH2126.get(form.period)||[],versions,form);
+        const reason=revisionIssue||basis.reason;
         const line=addSource('C.2.1','Objek PPh Pasal 21',kind,'induk',payrollKey,basis.amount,reason,basis.source);
         line.topic=basis.topic;
         line.completedBasis=Number.isFinite(line.amount)&&basis.source!==payrollKey;
+        if(!revisionIssue&&basis.components){
+          line.payrollComponents=basis.components;
+          (groups.get(line.groupKey).support??=[]).push(...basis.components);
+        }
       }
       if(form.type==='BADAN'){
         const optionField='MainFormData.OverpaymentIncomeTax',option=readValue(row,optionField);
@@ -407,8 +437,19 @@ export function buildIndex(pkg,year) {
       for(const [part,ref,title] of [['b1','N.8.1','Pajak masukan impor'],['b2','N.10','Pajak masukan dalam negeri']]){
         const annex=form.parts.get(part);
         if(!annex)continue;
+        if(annex.cap?.konteks?.cuplikanTampilan===true && (sourceProblem(pkg,form,part,annex,{allowPartial:true}) ||
+          revisionProblem(listedVat.get(form.period)||[],versions,form)))continue;
         rowsOf(annex).forEach((doc,i)=>{
-          if(doc.IsCancelled===true||!Object.hasOwn(doc,'VAT'))return;
+          if(doc.IsCancelled===true)return;
+          const displayed=displayedVatInvoice(annex,doc);
+          if(displayed){
+            if(!displayed.vat)return;
+            const line=add(ref,title,'PPN · '+(displayed.number?.value||'baris '+(i+1)),annex,'baris['+(i+1)+'].VAT',displayed.vat.value);
+            line.source=pathText(annex.path,'baris['+(i+1)+'].'+displayed.vat.column);
+            line.partial=true;
+            return;
+          }
+          if(!Object.hasOwn(doc,'VAT'))return;
           add(ref,title,'PPN · '+(doc.DocumentNumber||'baris '+(i+1)),annex,'baris['+(i+1)+'].VAT',doc.VAT);
         });
       }
@@ -430,13 +471,14 @@ export function buildIndex(pkg,year) {
   const provisional=withoutReturnIndices(pkg,year);
   const company=companyAnnexIndices(pkg,year,{groups});
   for(const group of [...provisional.groups,...company.groups])groups.set(group.key,group);
+  for(const group of monthlyWithoutReturnGroups(pkg,year))groups.set(group.key,group);
   const byId=new Map();
   for(const group of groups.values())for(const line of group.lines)byId.set(line.id,line);
   return {groups:[...groups.values()].sort((a,b)=>compare(a.ref,b.ref)||compare(a.tax,b.tax)),byId,
     coverage:indexSourceGaps(pkg,periods,registrations),snapshots,warnings:[...warnings,...provisional.warnings,...company.warnings]};
 }
 
-export function assessLine(line,{value,document,note='',officer,classification='indicative',principal=null,prefillBasis}){
+export function assessLine(line,{value,document,note='',officer,classification='indicative',principal=null,prefillBasis,companyTaxInputs}){
   if(line&&Object.hasOwn(line,'refundCode'))throw Error('Kode pilihan hanya dapat ditelaah sebagai keterangan.');
   if(!line||!Number.isFinite(value)||!document?.trim()||!officer?.trim())throw Error('Isi nilai hasil uji, rujukan bukti dan nama penguji.');
   if(!['verified','indicative'].includes(classification))throw Error('Pilih klasifikasi pengujian.');
@@ -446,14 +488,23 @@ export function assessLine(line,{value,document,note='',officer,classification='
   const observed=line.observedPrefill;
   if(prefillBasis!==undefined&&(prefillBasis!=='observed'||!observed||value!==observed.amount))
     throw Error('Subtotal yang dipilih tidak sesuai dengan masa dan sumber yang tersedia.');
+  let calculation;
+  if(companyTaxInputs!==undefined){
+    if(!line.companyTaxCalculator)throw Error('Dasar hitung PPh Badan tidak sesuai dengan indeks ini.');
+    calculation=calculateCompanyIncomeTax(line.period,companyTaxInputs);
+    if(value!==calculation.tax)throw Error('Nilai pengujian berbeda dari hasil hitung PPh Badan.');
+  }
   const basis=prefillBasis==='observed'?' · Subtotal penyerahan menurut induk SPT Masa PPN '+observed.periods.join(', '):'';
+  const fact=note.trim()||'Nilai telah dicocokkan dengan bukti pengujian.';
   const conclusion=line.withoutReturn?(delta===0?'Hasil uji sama dengan pembanding nol.':'Terdapat selisih hasil uji terhadap pembanding nol.') :
     delta===0?'Sesuai dengan SPT.':delta===null?'Nilai SPT untuk pembandingan belum tersedia.':'Terdapat selisih terhadap SPT.';
   return {kkpLine:line.id,kkpPeriod:line.period,document:document.trim(),kkpNote:note.trim(),
     topik:line.ref+' · '+line.topic+' · '+line.period,
     sumber:(line.withoutReturn?line.explanation+' ':'')+line.source+basis+' · Bukti pengujian '+document.trim(),
     ...(prefillBasis?{kkpPrefill:prefillBasis}:{}),
-    fakta:note.trim()||'Nilai telah dicocokkan dengan bukti pengujian.',simpulan:conclusion,
+    ...(calculation?{companyTaxInputs:{taxableIncome:calculation.taxableIncome,regime:calculation.regime,
+      ...(calculation.regime==='facility'?{grossTurnover:calculation.grossTurnover}:{})}}:{}),
+    fakta:calculation?fact+' '+companyTaxDescription(calculation):fact,simpulan:conclusion,
     menurutWp:line.amount,menurutPetugas:value,petugas:officer.trim(),tax:line.tax,
     status:'Selesai',principal:delta===0?null:principal,evidence:delta===0?'none':classification,review:'Dalam pengujian'};
 }
@@ -501,7 +552,7 @@ export function restoreIndexedRows(rawRows,rows,index){
     seen.add(raw.kkpLine);
     if(Object.hasOwn(line,'refundCode'))return restoreRefundCode(raw,row,line);
     const input={value:row.menurutPetugas,document:raw.document,note:raw.kkpNote,officer:row.petugas,
-      classification:row.evidence==='none'?'indicative':row.evidence,principal:row.principal,prefillBasis:raw.kkpPrefill};
+      classification:row.evidence==='none'?'indicative':row.evidence,principal:row.principal,prefillBasis:raw.kkpPrefill,companyTaxInputs:raw.companyTaxInputs};
     if(row.menurutWp!==line.amount){
       if(row.menurutWp!==null||!line.completedBasis)throw Error('Indeks atau nilai SPT pada berkas kerja berbeda dari sumber.');
       assessLine({...line,amount:null},input);
@@ -522,7 +573,8 @@ export function restoreNotes(notes,index){
     if(!valid.has(key)||!n||!Number.isSafeInteger(n.revision)||n.revision<0||
       !['unit','preparer','reviewer'].every(k=>typeof n[k]==='string')||
       (n.decision!==undefined&&!reviewDecisions.includes(n.decision))||
-      (n.reviewNote!==undefined&&typeof n.reviewNote!=='string'))throw Error('Isian penelaahan indeks tidak sah.');
+      ['reviewNote','testingSource','legalBasis'].some(field=>n[field]!==undefined&&typeof n[field]!=='string'))
+      throw Error('Isian penelaahan indeks tidak sah.');
   }
   return notes;
 }
@@ -594,7 +646,7 @@ export function indexSheets(group,reviewed,notes={},documents=[]){
     const delta=line.amount===null||value===null?null:value-line.amount;
     const isCode=Object.hasOwn(line,'refundCode');
     rows.push([line.period,line.version,line.topic,line.amount,value,isCode?null:differenceCell(rows.length+1,4,5,delta),
-      row?row.simpulan:'Belum diuji',line.source,row?.document,row?.petugas,row?.kkpNote]);
+      row?row.simpulan:'Belum diuji',line.source,row?.document,row?.petugas,row?.companyTaxInputs?row.fakta:row?.kkpNote]);
     if(line.withoutReturn){
       rows.at(-1).push(line.prefill,line.explanation,line.coverage.join('\n')||'Sumber tahun terpilih telah diperiksa.');
       if(row?.kkpPrefill==='observed')rows.at(-1)[7]=row.sumber;
@@ -611,13 +663,25 @@ export function indexSheets(group,reviewed,notes={},documents=[]){
     ['Masa','Butir lama','Status lama','Telaah lama','Sumber lama','Rujukan lama','Penguji','Catatan lama','Isian WP lama',
       'Isian petugas lama','Pokok lama','Klasifikasi lama','Fakta lama','Simpulan lama'],...history);
   const linked=documents.filter(d=>d.index===group.key);
-  if(group.support?.length)rows.push([],['Rincian dan angka pembanding'],...companySupportWorksheet(group,rows.length+4,reviewed));
+  if(group.support?.length){
+    const first=rows.length+4,support=companySupportWorksheet(group,first,reviewed);
+    const valueColumn=support[0].indexOf('Nilai')+1;
+    for(const [i,line] of group.lines.entries()){
+      if(!line.payrollComponents)continue;
+      const terms=line.payrollComponents.map(component=>({row:first+group.support.indexOf(component),sign:1}));
+      rows[i+6][3]=signedSumCell(terms,valueColumn,line.amount);
+    }
+    rows.push([],['Rincian dan angka pembanding'],...support);
+  }
   if(linked.length)rows.push([],['Dokumen pendukung'],...documentRows(linked));
+  const references=[['Sumber pengujian',meta.testingSource],['Dasar hukum pengujian',meta.legalBasis]].filter(([,value])=>value);
+  if(references.length)rows.push([],['Acuan pengujian'],...references);
   return {name:group.ref+' '+group.title,rows};
 }
 
 export function completeIndexBook(pkg,year,index,reviewed,notes,documents=[],simulation={cases:[],end:''},work={}){
   const wp=pkg.manifest.wp||{}, assignment=pkg.manifest.penugasan||{},officer=pkg.manifest.penarik||{};
+  const active=finding=>findingReview(work,finding,year)===reviewOptions[0];
   const list=[['Indeks','Uraian','Jenis pajak','Status','Baris diuji','Jumlah baris','Baris koreksi','Revisi']];
   const findings=[['Indeks','Masa','Uraian','Menurut SPT/WP','Menurut petugas','Koreksi','Rujukan bukti','Sumber SPT']];
   const source=[['Indeks','Jenis pajak','Masa','P SPT','Uraian','Menurut SPT/WP','Sumber','Berkas ditandai belum lengkap']];
@@ -628,7 +692,8 @@ export function completeIndexBook(pkg,year,index,reviewed,notes,documents=[],sim
   }
   const review=[['Indeks','Judul','Baris diuji','Baris koreksi','Pembuat','Penelaah','Catatan penelaah','Keputusan','Revisi']];
   const hasProvisional=index.groups.some(g=>g.lines.some(l=>l.withoutReturn));
-  if(hasProvisional)source[0].push('Dasar pembanding KKP',index.groups.some(g=>g.provisionalCompany)?'Nilai awal pembanding':'Nilai awal dari bukti potong');
+  if(hasProvisional)source[0].push('Dasar pembanding KKP',
+    index.groups.some(g=>g.lines.some(l=>l.withoutReturn&&l.prefillLabel))?'Nilai awal pembanding':'Nilai awal dari bukti potong');
   const main=[['Jenis pajak','Indeks','Masa','Uraian','Menurut SPT/WP','Menurut petugas','Selisih yang diuji','Pokok hasil pengujian (Rp)','Rujukan']];
   for(const [groupIndex,group] of index.groups.entries()){
     const status=indexStatus(group,reviewed);
@@ -643,16 +708,20 @@ export function completeIndexBook(pkg,year,index,reviewed,notes,documents=[],sim
         [l.amount,officer,delta].forEach((value,k)=>{groupSheet.rows[i+6][k+3]=numericReference(canonical.sheet,canonical.row,k+4,value);});
         continue;
       }
-      source.push([group.ref,group.tax,l.period,l.version,l.topic,l.amount,l.source,l.partial]);
+      const amount=l.payrollComponents?numericReference(groupSheet,row,4,l.amount):l.amount;
+      source.push([group.ref,group.tax,l.period,l.version,l.topic,amount,l.source,l.partial]);
       if(l.withoutReturn)source.at(-1).push(l.explanation,l.prefill);
-      if(!l.withoutReturn&&!Object.hasOwn(l,'refundCode'))groupSheet.rows[row-1][3]=numericReference(sourceSheet,source.length,6,l.amount);
+      if(!l.withoutReturn&&!l.payrollComponents&&!Object.hasOwn(l,'refundCode'))groupSheet.rows[row-1][3]=numericReference(sourceSheet,source.length,6,l.amount);
       const r=reviewed.get(l.id);
       if(r&&!Object.hasOwn(l,'refundCode'))main.push([group.tax,sheetLink(groupSheet,group.ref,row),l.period,l.topic,
         numericReference(groupSheet,row,4,l.amount),numericReference(groupSheet,row,5,r.menurutPetugas),
         differenceCell(main.length+1,5,6,l.amount===null?null:r.menurutPetugas-l.amount),r.principal,r.document]);
-      if(r&&l.amount!==null&&l.amount!==r.menurutPetugas)findings.push([sheetLink(groupSheet,group.ref,row),l.period,l.topic,
-        numericReference(groupSheet,row,4,l.amount),numericReference(groupSheet,row,5,r.menurutPetugas),
-        differenceCell(findings.length+1,4,5,r.menurutPetugas-l.amount),r.document,l.source]);
+      if(r&&l.amount!==null&&l.amount!==r.menurutPetugas){
+        const finding=findingFromWorkRow(r,year);
+        if(finding&&active(finding))findings.push([sheetLink(groupSheet,group.ref,row),l.period,l.topic,
+          numericReference(groupSheet,row,4,l.amount),numericReference(groupSheet,row,5,r.menurutPetugas),
+          differenceCell(findings.length+1,4,5,r.menurutPetugas-l.amount),r.document,l.source]);
+      }
     }
   }
   const sim=simulationTables(simulation);
@@ -660,14 +729,21 @@ export function completeIndexBook(pkg,year,index,reviewed,notes,documents=[],sim
   const reports=packageFindingReports(pkg,year,selectedWork,index);
   if(index.warnings.length)source.push([],['Keterangan cakupan sumber'],...index.warnings.map(s=>[s]));
   if(index.coverage?.length)source.push([],['Induk SPT terakhir yang belum terkonfirmasi'],...worksheet(index.coverage));
-  if(index.snapshots?.length)source.push([],['PPh dipotong yang terlihat pada cuplikan induk'],
-    ['Angka menunjukkan nilai pada versi yang tercantum. Kelengkapan induk dan lampiran masih perlu diperiksa.'],...worksheet(index.snapshots));
+  if(index.snapshots?.length){
+    const [headers,...rows]=worksheet(index.snapshots);
+    source.push([],['C.2.2 · PPh dipotong yang terlihat pada cuplikan induk'],
+      ['Jumlah dihitung jika kedua nilai terlihat pada versi yang sama. Kelengkapan induk dan lampiran masih perlu diperiksa.'],headers);
+    for(const row of rows){
+      const number=source.length+1;
+      row[4]=signedSumCell([{row:number,column:3,sign:1},{row:number,column:4,sign:1}],3,row[4]);
+      source.push(row);
+    }
+  }
   if(sim.summary.length)main.push([],['Simulasi ketetapan per jenis pajak'],...worksheet(sim.summary));
   const formal=filingAndPaymentRows(pkg,year);
   const audit=workAuditRows(work);
   const benchmark=benchmarkSheet(pkg,year,work.benchmark);
-  const direct=findingsFor(pkg,year,work.rows||[]).filter(f=>f.status==='berbukti'&&
-    !['Terjelaskan','Tidak relevan'].includes(work.dispositions?.[findingKey(f)]));
+  const direct=findingsFor(pkg,year,selectedWork.rows).filter(f=>f.status==='berbukti'&&active(f));
   return [{name:'ID',rows:[['Isian','Nilai'],['Nama WP',wp.nama],['NPWP',wp.npwp],['Tahun',year],['Nomor penugasan',assignment.nomor],
     ['Jenis penugasan',assignment.jenis],['Tanggal penugasan',assignment.tanggal],['Peran',assignment.peran||officer.peran],['Penarik',officer.nama],
     ['Periode paket',pkg.manifest.periode],['Pemeriksaan paket',pkg.report.manifestHash],['Pilihan tarif bunga sesi',rateSourceLabel()]]},

@@ -26,7 +26,17 @@ try{
   const entries=Object.entries(parts).map(([type,part],i)=>portalEntry(part,[annexDoc(docs[i])],{period:type==='PM'?'2025-02':'2025-01'}));
   entries.push(portalEntry('b3',[]),portalEntry('a2',[],{period:'2024-01'}));
   async function fixture(id,src){return {name:'Paket-uji.zip',mimeType:'application/zip',buffer:Buffer.from(await (await createPackage({meta:{wp:{npwp:id,nama:'Badan uji'}},entries:src})).arrayBuffer())};}
-  const zip=await fixture(owner,entries);await page.locator('#filePkg').setInputFiles(zip);await button('Impor appportal').click();
+  const displayed=entries.map(entry=>{
+    const part=entry.cap.konteks.bagian;
+    if(part!=='a1'&&part!=='b1')return entry;
+    const copy=structuredClone(entry),raw=copy.pages[0].Payload.Data[0];
+    copy.cap.konteks.cuplikanTampilan=true;
+    copy.cap.lengkap=false;
+    copy.pages=[{Payload:{TotalRecords:1,Data:[{'Special Document - Number':raw.DocumentNumber,'Tax Base (Rupiah)':'100,00',
+      ...(part==='b1'?{'VAT (Rupiah)':'11,00'}:{})}]}}];
+    return copy;
+  });
+  const zip=await fixture(owner,displayed);await page.locator('#filePkg').setInputFiles(zip);await button('Impor appportal').click();
   const input=()=>page.getByLabel('Pilih berkas appportal'),panel=n=>page.getByRole('heading',{name:n,exact:true}).locator('..');
   const upload=(name,text)=>({name,mimeType:'text/plain',buffer:Buffer.from(text)});
   for(const [i,type] of Object.keys(parts).entries()){
@@ -45,9 +55,33 @@ try{
     const info=Object.fromEntries(sheet('Info').rows);assert.equal(info.WP,owner);assert.equal(info.Peran,'AR');
     assert.equal(info['SHA-256 appportal'],await sha256(source.buffer));assert.match(info['Waktu ekspor'],/^\d{4}-\d{2}-\d{2}T/);
     assert.equal(sheet('Ringkasan').rows[1][1],1);assert.ok(sheet('Rincian').rows[1].includes(docs[i]));assert.ok(sheet('Rincian').rows[1].includes('Cocok'));
+    if(type==='PIB'||type==='PEB'){
+      const [header,row]=sheet('Rincian').rows;
+      const detail=Object.fromEntries(header.map((name,index)=>[name,row[index]]));
+      assert.deepEqual([detail['Nomor SPT'],detail['DPP SPT']], [docs[i],100]);
+      if(type==='PIB')assert.equal(detail['PPN SPT'],11);
+      else assert.ok([null,'',undefined].includes(detail['PPN SPT']));
+      assert.ok(detail['Sumber SPT'].endsWith('/'+parts[type]+'.json'));
+    }
   }
+  await page.getByRole('navigation').getByRole('button',{name:'Kertas Kerja',exact:true}).click();
+  await button('KKP').click();await page.getByLabel('Pilih indeks KKP').selectOption('PPN/N.8.1');
+  const importVat=page.getByRole('table',{name:'Pengujian per indeks'});
+  await importVat.getByText('PPN · '+docs[2],{exact:true}).waitFor();
+  await importVat.getByRole('cell',{name:'11',exact:true}).waitFor();
+  const [kkpFile]=await Promise.all([page.waitForEvent('download'),button('Excel KKP ini').click()]);
+  const kkp=await readZip(await readFile(await kkpFile.path())),sheet=decodeText(kkp.get('xl/worksheets/sheet1.xml').data);
+  assert.match(sheet,/<v>11<\/v>/);
+  assert.match(sheet,/b1\.json · baris\[1\]\.VAT \(Rupiah\)/);
+  await button('Impor appportal').click();
   const pk=panel('PK-uji.csv');
-  await pk.getByText('Pengaturan berkas dan pemetaan kolom',{exact:true}).click();await button('Simpan pemetaan',pk).click();
+  await pk.getByText('Pengaturan berkas dan pemetaan kolom',{exact:true}).click();
+  const sourceNumber=pk.getByLabel('Kolom SPT · Nomor dokumen',{exact:true});
+  assert.deepEqual(await sourceNumber.locator('option').allTextContents(),['Otomatis','Nomor dokumen','Dasar pengenaan pajak','PPN']);
+  await sourceNumber.selectOption({label:'Nomor dokumen'});
+  assert.equal(await sourceNumber.inputValue(),'DocumentNumber');
+  await pk.getByRole('cell',{name:'Cocok',exact:true}).first().waitFor();
+  await button('Simpan pemetaan',pk).click();
   await page.getByText('Pemetaan tersimpan untuk susunan kolom ini.').waitFor();
   await page.getByLabel('Tahun pajak appportal').selectOption('2024');await pk.getByText(/0 baris appportal dalam cakupan · 0 baris lampiran SPT/).waitFor();
   await page.getByLabel('Tahun pajak appportal').selectOption('2025');
@@ -90,7 +124,7 @@ try{
     await ref.goto(url);const start=ref.getByRole('dialog').getByRole('button',{name:'Mulai',exact:true});if(await start.isVisible())await start.click();
     const tab=ref.locator('#tabs [data-tab=impor]');assert.equal(await tab.isVisible(),false);
     await ref.goto(url+'#pengembang');assert.equal(await tab.isVisible(),true);assert.equal(await tab.isEnabled(),false);
-    await ref.locator('#peranSel').selectOption('ar');await ref.locator('#filePkg').setInputFiles(zip);await tab.click();
+    await ref.locator('#peranSel').selectOption('ar');await ref.locator('#filePkg').setInputFiles(await fixture(owner,entries));await tab.click();
     for(const type of Object.keys(parts)){
       await ref.locator('#v-impor #fileImp').setInputFiles(files[type]);
       const refPanel=ref.locator('#v-impor'),exportButton=refPanel.getByRole('button',{name:'Excel rekonsiliasi',exact:true});

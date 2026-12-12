@@ -5,6 +5,7 @@ import {directBusinessDay,directRelief,paymentDeadline,paymentInterest} from '..
 import {directStp} from '../extension/analisis/direct-finding-stp.js';
 import {directFindings} from '../extension/analisis/direct-findings.js';
 import {observedTransferRows} from '../extension/analisis/direct-finding-transfers.js';
+import {kkaCompliance} from '../extension/analisis/kka-compliance.js';
 
 const npwp='0000000000000031';
 function source(rows,more={}){
@@ -80,6 +81,35 @@ test('Pelunasan memakai bagian yang sudah dialokasikan, memisahkan kredit tersis
   assert.equal(directStp(partial,'2025').facts.length,0);
   const noReceipt=demo({...options,changeLedger:(_,rows)=>{rows[1].ReferenceNumber='';}});
   assert.equal(directStp(noReceipt,'2025').facts.length,0);
+});
+test('KKA L-4a reports reconciled payments by date and retains relief and incomplete coverage',()=>{
+  const cases=[
+    [demo(),'2025-06-02',6,false],
+    [demo({date:'2025-06-02'}),'2025-06-02',0,false],
+    [demo({type:'PPH2126',period:'2025-01',filed:'2025-02-20',deadline:'2025-02-20',date:'2025-02-18'}),'2025-02-17',1,true],
+  ];
+  for(const [pkg,due,days,relief] of cases){
+    const {paymentChecks}=directFindings(pkg,'2025',work('2025-01-01'));
+    const [result]=paymentChecks;
+    assert.equal(paymentChecks.length,1);
+    assert.deepEqual([result.due,result.days,Boolean(result.relief)],[due,days,relief]);
+    assert.equal(result.applied,100000);
+    const appendix=kkaCompliance(pkg,'2025',paymentChecks);
+    assert.deepEqual(appendix.rows.find(row=>row[0]==='Setoran kas yang dapat dipasangkan'),
+      ['Setoran kas yang dapat dipasangkan',1,Number(!days),Number(Boolean(days)),null]);
+    const payment=appendix.workbook.rows.find(row=>Array.isArray(row)&&row.includes(result.date)&&row.includes(result.source));
+    assert.ok(payment.includes(due)&&payment.includes(days)&&payment.includes(100000));
+    if(relief){
+      assert.ok(payment.includes(result.relief));
+      assert.equal(appendix.rows.find(row=>row[0]==='Setoran dalam rentang relaksasi')[1],1);
+    }
+  }
+  const partial=demo({changeLedger:e=>{e.cap.lengkap=false;}});
+  const incomplete=kkaCompliance(partial,'2025',directFindings(partial,'2025').paymentChecks);
+  assert.deepEqual(incomplete.rows.find(row=>row[0]==='Setoran kas yang dapat dipasangkan'),
+    ['Setoran kas yang dapat dipasangkan',null,null,null,null]);
+  const conflicting=demo({changeLedger:(_,rows)=>{rows[1].PaymentDueDate='2025-06-11';}});
+  assert.equal(directFindings(conflicting,'2025').paymentChecks.length,0);
 });
 test('Sisa PPN dan PPh pemotongan ditampilkan sebagai pembukuan, tanpa tambahan pokok atau bunga otomatis',()=>{
   for(const type of ['PPN','PPH2126']){

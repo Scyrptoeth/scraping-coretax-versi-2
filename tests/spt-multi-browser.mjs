@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readPackage} from '../extension/archive/package.js';
+import {completeView} from '../extension/app-spt-snapshots.js';
 
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const extension = process.env.EXTENSION_DIR || fileURLToPath(new URL('../extension/',import.meta.url));
@@ -88,6 +89,16 @@ function detailPage(doc,mode,visit) {
       '<button type="button" aria-controls="tail" aria-label="Halaman pertama">Pertama</button><button type="button" aria-controls="tail" aria-label="Berikutnya" disabled>Berikutnya</button></section>'+
       '<section aria-label="Lampiran C2"><input type="search" aria-label="Cari baris" value="terpilih"><table><thead><tr><th>Uraian</th></tr></thead>'+
       '<tbody><tr><td>Hasil filter</td></tr></tbody></table><div role="status">Menampilkan 1 sampai 1 dari 1 baris</div></section>';
+  }
+  if(mode==='panjang'){
+    const batch=(first,last)=>Array.from({length:last-first+1},(_,i)=>'<tr><td>'+(first+i)+'</td></tr>').join('');
+    followup='<section aria-label="Lampiran A1"><table id="long"><thead><tr><th>Nomor baris uji</th></tr></thead><tbody>'+batch(1,10)+'</tbody></table>'+
+      '<div id="range" role="status">Menampilkan 1 sampai 10 dari 1103 baris</div>'+
+      '<button type="button" aria-controls="long" aria-label="Berikutnya" id="more">Berikutnya</button></section>'+
+      '<script>const table=document.querySelector("#long tbody"),range=document.getElementById("range"),button=document.getElementById("more");'+
+      'let first=1;button.onclick=()=>{first+=10;const last=Math.min(first+9,1103);'+
+      'table.innerHTML=Array.from({length:last-first+1},(_,i)=>"<tr><td>"+(first+i)+"</td></tr>").join("");'+
+      'range.textContent="Menampilkan "+first+" sampai "+last+" dari 1103 baris";button.disabled=last===1103;};</script>';
   }
   return '<!doctype html><main><dl>'+pairs.map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('')+'</dl>'+
     '<section aria-label="Induk SPT"><dl><dt>Keterangan</dt><dd>'+(changed?'WP-LAIN':'INDUK-'+doc.id)+'</dd></dl></section>'+
@@ -212,6 +223,8 @@ async function exerciseSavedFollowup(ctx,ui,opened,activations,fromFile){
   const retained=await readPackage(await readFile(await copy.path()));assert.deepEqual(retained.manifest,original.manifest);
   const handoff=ctx.waitForEvent('page');await ui.getByRole('button',{name:'Buka di Analisis'}).first().click();const viewer=await handoff;
   await viewer.getByRole('button',{name:'SPT',exact:true}).first().click();
+  await viewer.getByText(/Sebagian masa memiliki versi lebih baru pada daftar pelaporan/).waitFor();
+  await viewer.getByRole('checkbox',{name:'Versi terakhir',exact:true}).uncheck();
   await viewer.getByRole('table',{name:'Daftar SPT',exact:true}).getByRole('button',{name:'Buka',exact:true}).first().click();
   const dialog=viewer.getByRole('dialog');await dialog.getByRole('combobox',{name:'Induk / lampiran'}).selectOption('a1');
   await dialog.getByText(normal.id+'-dua',{exact:true}).first().waitFor();
@@ -311,6 +324,22 @@ async function run(mode) {
     }
     const choices=ui.getByRole('checkbox',{name:/^Pilih .*pembetulan \d+$/i});
     await choices.first().waitFor();
+    if(mode==='panjang'){
+      await choices.last().uncheck();
+      await ui.getByLabel('Halaman maksimal per bagian SPT').fill('111');
+      await ui.getByRole('button',{name:'Ambil versi SPT terpilih',exact:true}).click();
+      const status=ui.getByRole('status',{name:'Proses versi SPT terpilih'});
+      const outcome=await Promise.race([status.filter({hasText:/versi diproses/}).waitFor({timeout:60000}).then(()=>'processed'),
+        ui.locator('#notice').filter({hasText:/Pilih batas/}).waitFor({timeout:60000}).then(()=>'limit')]);
+      assert.equal(outcome,'processed','Batas 111 halaman diperlukan untuk menyimpan 1.103 baris.');
+      const pkg=await downloadPackage(ui);
+      const annex=pkg.entries.find(entry=>entry.path.endsWith('/a1.json'));
+      assert.equal(annex.pages.length,111);
+      assert.equal(annex.cap.baris,1103);
+      assert.equal(completeView(annex),true);
+      assert.deepEqual(annex.pages.flatMap(p=>p.Payload.Data.map(r=>Number(r['Nomor baris uji']))),Array.from({length:1103},(_,i)=>i+1));
+      assert.deepEqual(blocked,[]);assert.deepEqual(pageErrors,[]);return;
+    }
     if(mode==='seratus'){
       assert.equal(await choices.count(),100);await ui.getByText('103 dari 103 versi dipilih. 100 versi ditampilkan.').waitFor();
       await choices.first().uncheck();await ui.getByText('102 dari 103 versi dipilih. 100 versi ditampilkan.').waitFor();
@@ -364,5 +393,5 @@ async function run(mode) {
     await rm(profile,{recursive:true,force:true});
   }
 }
-for(const mode of process.env.SPT_TEST_MODE?[process.env.SPT_TEST_MODE]:['tersimpan','paket','tindaklanjut','seratus','lanjut','berulang','ganti','henti','pertama','isian'])await run(mode);
-if(!process.env.SPT_EXPECT_0120)console.log('PASS: SPT capture, versions and viewer ('+(process.env.SPT_TEST_MODE||'10 scenarios')+').');
+for(const mode of process.env.SPT_TEST_MODE?[process.env.SPT_TEST_MODE]:['tersimpan','paket','tindaklanjut','seratus','panjang','lanjut','berulang','ganti','henti','pertama','isian'])await run(mode);
+if(!process.env.SPT_EXPECT_0120)console.log('PASS: SPT capture, versions and viewer ('+(process.env.SPT_TEST_MODE||'11 scenarios')+').');

@@ -5,7 +5,9 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {indexPackage} from '../extension/analisis/model.js';
 import {monthlyAmounts} from '../extension/analisis/annual-vat.js';
-import {assessLine,buildIndex,completeIndexBook,restoreIndexedRows} from '../extension/analisis/kkp-index.js';
+import {assessLine,buildIndex,completeIndexBook,indexSheets,restoreIndexedRows} from '../extension/analisis/kkp-index.js';
+import {createXlsx} from '../extension/archive/table.js';
+import {decodeText,readZip} from '../extension/archive/zip.js';
 import {readPackage} from '../extension/archive/package.js';
 
 const wp='0000000000000017';
@@ -27,6 +29,22 @@ const tax22=(withheld,paid=999)=>({data:{Type:'Tax Article',Name:'Article 22',To
   children:[{data:{Type:'Tax Object',Name:'Objek contoh',TotalWithholding:1234}}]});
 const main22=(items,opts,fields={})=>entry('UNIFIKASI','induk',{FormData:JSON.stringify({IncomeTaxes:items,...fields})},opts);
 const doc22=(base,number,fields={})=>({...slip('Pasal 22',base),WithholdingSlipsNumber:number,IncomeTax:700,...fields});
+
+test('N.8.1 and N.10 trace input VAT from the displayed annex and keep the evidence partial',()=>{
+  for(const [part,ref,number,tax] of [['b1','N.8.1','Special Document - Number','VAT (Rupiah)'],['b2','N.10','Nomor Faktur Pajak','PPN (Rupiah)']]){
+    const annex=entry('PPN',part,{Data:[{[number]:'0100000000000001',[tax]:'0,00','PPnBM (Rupiah)':'900,00'},
+      {[number]:'0100000000000002',[tax]:'1.220,25','PPnBM (Rupiah)':'999,00'}]});
+    annex.cap.konteks.cuplikanTampilan=true;annex.cap.lengkap=false;
+    const p=pack([annex]),index=buildIndex(p,'2025'),items=lines(index,ref);
+    assert.deepEqual(items.map(line=>[line.amount,line.partial]),[[0,true],[1220.25,true]]);
+    assert.ok(items[1].source.endsWith(`/${part}.json · baris[2].${tax}`));
+    const book=completeIndexBook(p,'2025',index,new Map(),{}),sheet=book.find(sheet=>sheet.name.startsWith(ref+' '));
+    assert.ok(sheet.rows.some(row=>row[3]?.cached===1220.25&&row[3].target.name==='SPT Data'&&row[7].includes(tax)));
+    assert.ok(book.find(sheet=>sheet.name==='SPT Data').rows.some(row=>row[0]===ref&&row[5]===1220.25&&row[7]===true));
+    annex.cap.konteks.spt.npwp='0000000000000042';
+    assert.deepEqual(lines(buildIndex(pack([annex]),'2025'),ref),[]);
+  }
+});
 
 test('zero self-collected sales stay zero when a different VAT delivery group accounts for all sales',()=>{
   const row={DeliveryOfTaxableGoodsSubjectToVAT:{SellingPrice:150},DomesticDeliveriesUncollectedVAT:{SellingPrice:150},
@@ -96,20 +114,30 @@ test('a filed list without form details shows its reporting coverage and blocks 
   assert.ok(lines(i,'N.3').every(line=>line.amount===null));
   assert.match(lines(i,'N.3').find(l=>l.period==='2025-01').source,/Pembetulan terakhir/);
 });
-test('visible withholding on an incomplete parent reaches Excel as source evidence only',()=>{
-  const e=entry('PPH2126','induk',{Data:[
-    [1,1,'Uraian'],[1,2,'Jumlah (Rp)'],[2,1,'PPH PASAL 21 YANG DIPOTONG'],[2,2,'1.000'],
-    [3,1,'PPH PASAL 26 YANG DIPOTONG'],[3,2,'0']
-  ].map(([Baris,Kolom,value])=>({Tabel:1,Baris,Kolom,'Isian pada formulir':value}))});
-  e.cap.lengkap=false;e.cap.konteks.cuplikanTampilan=true;
-  const p=pack([e]),i=buildIndex(p,'2025');
+test('C.2.2 compares visible withholding per captured version and leaves missing sums blank',()=>{
+  function snapshot(a,b,options){
+    const e=entry('PPH2126','induk',{Data:[
+      [1,1,'Uraian'],[1,2,'Jumlah (Rp)'],[2,1,'PPH PASAL 21 YANG DIPOTONG'],[2,2,a],
+      [3,1,'PPH PASAL 26 YANG DIPOTONG'],[3,2,b]
+    ].map(([Baris,Kolom,value])=>({Tabel:1,Baris,Kolom,'Isian pada formulir':value}))},options);
+    e.cap.lengkap=false;e.cap.konteks.cuplikanTampilan=true;
+    return e;
+  }
+  const p=pack([snapshot('1.000','0'),snapshot('2.000','17',{version:1}),
+    snapshot('0','0',{period:'2025-02'}),snapshot('0','—',{period:'2025-03'})]);
+  const i=buildIndex(p,'2025');
   assert.equal(lines(i,'C.2.2').length,0);
-  assert.deepEqual(i.snapshots.map(r=>r['Nilai yang terlihat (Rp)']),[1000,0]);
-  assert.match(i.snapshots[1].Sumber,/induk\.json.*Tabel 1.*Baris 3.*Kolom 2/);
+  assert.deepEqual(i.snapshots.map(r=>[r.Masa,r['Pembetulan SPT'],r['PPh 21 dipotong (Rp)'],r['PPh 26 dipotong (Rp)'],r['Jumlah pada cuplikan (Rp)']]),
+    [['2025-03',0,0,null,null],['2025-02',0,0,0,0],['2025-01',1,2000,17,2017],['2025-01',0,1000,0,1000]]);
+  assert.match(i.snapshots[3]['Sumber PPh 21'],/induk\.json.*Tabel 1.*Baris 2.*Kolom 2/);
+  assert.match(i.snapshots[3]['Sumber PPh 26'],/induk\.json.*Tabel 1.*Baris 3.*Kolom 2/);
+  assert.match(i.snapshots[0].Cakupan,/PPh 26 belum terbaca/);
   const sheet=completeIndexBook(p,'2025',i,new Map(),{}).find(s=>s.name==='SPT Data');
-  assert.ok(sheet.rows.some(r=>r.includes('PPh dipotong yang terlihat pada cuplikan induk')));
+  const heading=sheet.rows.findIndex(r=>r.includes('Jumlah pada cuplikan (Rp)'));
+  assert.ok(heading>0);
+  assert.deepEqual(sheet.rows.slice(heading+1,heading+5).map(r=>r[4].cached),[null,0,2017,1000]);
 });
-test('C.2.1 reads PPh 21 gross from the nested main form without including PPh 26',()=>{
+test('C.2.1 traces each eligible PPh 21 gross component and keeps an incomplete sum blank in both workbooks',async()=>{
   const total='TotalGrossIncomeAndIncomeTaxBorneByGovernmentAndIncomeTaxWithheld';
   const body={Form1A:{[total]:{GrossIncome:100}},Form1B:{[total]:{GrossIncome:120}},Form3:{
     Article21GrossIncomeAndIncomeTaxWithheld:{GrossIncome:50},Article21GrossIncomeAndIncomeTaxBorneByGovernment:{GrossIncome:0},
@@ -123,6 +151,26 @@ test('C.2.1 reads PPh 21 gross from the nested main form without including PPh 2
   assert.match(list[0].source,/Form1A.*Form1B.*Form3\.Article21/);
   assert.doesNotMatch(list[0].source,/Article26/);
   assert.match(list[0].id,/#Form1A\.GrossIncome$/);
+  const group=i.groups.find(g=>g.ref==='C.2.1');
+  const support=month=>group.support?.filter(row=>row.Masa===month).map(row=>row.Nilai);
+  assert.deepEqual(support('2025-01'),[100,120,50,0]);
+  assert.deepEqual(support('2025-02'),[null,120,50,0]);
+  assert.deepEqual(support('2025-03'),[]);
+  assert.deepEqual(support('2025-04'),[]);
+  assert.match(list[1].source,/L-I A/);
+  const xml=async(sheets,find)=>{
+    const zip=await readZip(await createXlsx({sheets}));
+    return decodeText(zip.get('xl/worksheets/sheet'+(sheets.findIndex(find)+1)+'.xml').data);
+  };
+  const one=indexSheets(group,new Map()),full=completeIndexBook(p,'2025',i,new Map(),{});
+  for(const sheets of [[one],full]){
+    const sheet=await xml(sheets,s=>s.name.startsWith('C.2.1'));
+    assert.equal((sheet.match(/=4,/g)||[]).length,2);
+    assert.match(sheet,/<v>270<\/v>/);
+    assert.match(sheet,/Form1A\.TotalGrossIncomeAndIncomeTaxBorneByGovernmentAndIncomeTaxWithheld\.GrossIncome/);
+  }
+  const source=await xml(full,s=>s.name==='SPT Data');
+  assert.match(source,/ISNUMBER\('C\.2\.1[^']+'!D\d+\)/);
 });
 test('G.2.1 and K.2.1 sum D1-BPU by article, preserve genuine zero, cover only reported months and use latest grid',()=>{
   const p=pack([grid([slip('Pasal 23',300)]),grid([slip('Article 23',0),slip('Pasal 4 Ayat (2)',50),slip('Pasal 23',20)],{version:1}),

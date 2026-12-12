@@ -3,19 +3,22 @@ import {reviewStates,validateLoanRate} from './indication-review.js';
 import {markEdit} from './team-work.js';
 import {assessmentDateField} from './sanksi.js';
 import {printOutput} from './drafts.js';
+import {sourceText,userMessage} from './display-fields.js';
 import {box,button,card,dataTable,detail,el,exportSheets,field,select} from './ui.js';
 
 function loanRateField(work,repaint){
   const percent=el('input'),source=el('input'),error=el('p',null,'error');
   percent.type='number';percent.min='0';percent.step='any';percent.value=work.indicationLoanRate?.percent??'';
-  source.value=work.indicationLoanRate?.source||'';error.setAttribute('role','alert');error.hidden=true;
+  const originalSource=work.indicationLoanRate?.source||'';
+  source.value=sourceText(originalSource);error.setAttribute('role','alert');error.hidden=true;
   function set(next){
     const previous=work.indicationLoanRate??null;
     work.indicationLoanRate=next;markEdit(work,'indicationLoanRate','rate',previous,next);repaint();
   }
   const save=button('Simpan acuan bunga',()=>{
-    try{set(validateLoanRate({percent:percent.valueAsNumber,source:source.value}));}
-    catch(err){error.hidden=false;error.textContent=err.message;}
+    const reference=source.value===sourceText(originalSource)?originalSource:source.value;
+    try{set(validateLoanRate({percent:percent.valueAsNumber,source:reference}));}
+    catch(err){error.hidden=false;error.textContent=userMessage(err);}
   });
   const form=box('stack',box('formgrid',field('Bunga tahunan untuk skenario (%)',percent),field('Rujukan bunga atau asumsi',source)),
     box('toolbar',save,button('Gunakan contoh 8%',()=>set({percent:8,source:'Asumsi contoh simulasi 8%'})),
@@ -39,7 +42,7 @@ export function renderFindingReport(target,state,work,index,mode){
     const rows=t.rows.map(cells=>Object.fromEntries(t.columns.map((key,i)=>[key,cells[i]])));
     target.append(card(t.title,dataTable(rows,{name:t.title,wp,filename:info.file+'-'+year,empty:'Belum ada butir pada bagian ini.'})));
   }
-  if(report.notes.length)target.append(card('Dasar dan cakupan',...report.notes.map(note=>el('p',note,'hint'))));
+  if(report.notes.length)target.append(card('Dasar dan cakupan',...report.notes.map(note=>el('p',sourceText(note),'hint'))));
 }
 
 export function appendIndicationControls(panel,report,work,state){

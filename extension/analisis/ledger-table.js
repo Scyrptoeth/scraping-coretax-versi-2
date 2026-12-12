@@ -12,12 +12,16 @@ export const ledgerDetailLabels={
   CF:'Kompensasi SPT', OC:'Kompensasi lebih bayar', NOTA:'Surat ketetapan pajak',
   RD:'Pengembalian dicairkan', RDC:'Pengembalian dicairkan/dikompensasikan', RDP:'Pencairan dalam proses'
 };
+export const ledgerTransactionLabels={Debit:'Debit',Credit:'Kredit'};
 
 const displayKey=value=>String(value??'').trim().toLocaleLowerCase('id');
 const codeMap=labels=>new Map(Object.entries(labels).map(([code,label])=>[displayKey(label),code]));
 const typeCodes=codeMap(ledgerTypeLabels), detailCodes=codeMap(ledgerDetailLabels);
+const transactionCodes=codeMap(ledgerTransactionLabels);
 const matchText=(value,pattern)=>String(value??'').trim().match(pattern)?.[0];
 const cancellationCodes={active:false,cancelled:true};
+const availabilityCodes=new Map([['true',true],['false',false]]);
+export const displayedLedgerId=value=>typeof value==='string'&&/[^\s–—-]/.test(value)?value.trim():'';
 
 export function displayedLedgerAmount(value) {
   if(typeof value==='number')return Number.isFinite(value)?value:null;
@@ -42,9 +46,17 @@ const displayedFields=[
   ['Tanggal Posting','PostingDate',displayedDate],
   ['Tanggal Transaksi','TransactionDate',displayedDate],
   ['Tanggal Jatuh Tempo Pembayaran','PaymentDueDate',displayedDate],
+  ['Tanggal Utang Pajak Dapat Ditagih','CollectibleDate',displayedDate],
+  ['Tanggal Daluwarsa','ExpirationDate',displayedDate],
   ['Jumlah','Amount',displayedLedgerAmount], ['Nilai Sisa','AmountLeft',displayedLedgerAmount],
+  ['Nilai Mata Uang','CurrencyAmount',displayedLedgerAmount],
+  ['Nilai Sisa dalam Mata Uang','CurrencyAmountLeft',displayedLedgerAmount],
+  ['Nilai Tukar','ExchangeRate',displayedLedgerAmount],
   ['KAP','RevenueCode',value=>matchText(value,/^\d{6}$/)], ['KJS','PaymentCode',value=>matchText(value,/^\d{3}$/)],
   ['Mata Uang','CurrencyCode',value=>matchText(value,/^[A-Z]{3}$/)],
+  ['Jenis Transaksi','TransactionType',value=>transactionCodes.get(displayKey(value))],
+  ['Dapat Digunakan','CanBeUsed',value=>availabilityCodes.get(displayKey(value))],
+  ['NOP','TaxObjectNumber',value=>matchText(value,/^\d+$/)],
   ['Dibatalkan','IsCancelled',value=>cancellationCodes[ledgerCancellation({Dibatalkan:value})]]
 ];
 

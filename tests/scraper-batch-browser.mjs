@@ -68,6 +68,7 @@ try{
   await client.getByText('Belum ada hasil penarikan.').waitFor();
   await client.locator('#ids').fill(wp);await client.locator('#officer').fill('Petugas Fiktif');
   await client.locator('#year-start').selectOption('2025');await client.locator('#year-end').selectOption('2025');
+  await client.getByRole('checkbox',{name:'Tabel lain yang terlihat'}).check();
   await client.locator('#scope-ok').check();await client.locator('#batch summary').click();await client.locator('#batch-scan').click();
   await client.locator('#batch-status').filter({hasText:'7 tabel berisi data'}).waitFor();
   await client.locator('#batch-page-limit').fill('2');
@@ -100,6 +101,7 @@ try{
   const admin=await browser.newPage();
   await admin.goto(local+'/app.html');await admin.getByText('Belum ada hasil penarikan.').waitFor();
   await admin.locator('#ids').fill(wp);await admin.locator('#officer').fill('Petugas Fiktif');
+  await admin.getByRole('checkbox',{name:'Tabel lain yang terlihat'}).check();
   await admin.locator('#source').selectOption('tabelumum');
   await admin.locator('#undated-general').check();await admin.locator('#scope-ok').check();
   const upload=(name,contents)=>admin.locator('#source-files').setInputFiles({name,mimeType:'text/csv',buffer:Buffer.from(contents)});

@@ -1,19 +1,21 @@
 import {checkIdentity, forms, normalizeId, rowsOf} from './app-data.js';
 import {appendPackageEntry, isSptList, listRowType} from './app-package-entries.js';
 import {stageSptSource,queuedSptEvidence,filteredSptSource} from './app-spt-snapshots.js';
-import {wholePreview} from './app-spt-progress.js';
+import {submittedRowKey,wholePreview} from './app-spt-progress.js';
 
 const months = 'januari februari maret april mei juni juli agustus september oktober november desember'.split(' ');
 const annualTypes = new Set(['ICT_RCITR', 'ICT_PITR']);
+const selectableTypes = new Set(forms.map(([type]) => type));
 const keyOf = (...values) => JSON.stringify(values);
 const labelKey = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
 const textValue = value => ['number','string'].includes(typeof value) ? String(value).trim() : '';
 const referenceValue = value => !value || /^(?:[-–—]+|n\/?a|null|tidak ada)$/i.test(value) ? '' : value;
 const nativeId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-export const linkedSptTypes=new Set(['ICT_WITR','VAT_VATR']);
-export const submittedRowKey=row=>keyOf(Object.entries(row).sort(([a],[b])=>a.localeCompare(b)));
+export const explicitLinkedIdentityTypes=new Set(['VAT_VATTRNTEVATC',...annualTypes]);
+export const linkedSptTypes=new Set(['ICT_WITR','VAT_VATR','ICT_WTR',...explicitLinkedIdentityTypes]);
+export {submittedRowKey};
 
-function completeSubmittedDirectory(items,owner){
+export function completeSubmittedDirectory(items,owner){
   const pages=items.filter(item=>item.source==='sptdaftar');
   const first=pages[0],binding=first?.previewBinding,report=first?.proof?.daftarPratinjau;
   if(!binding || binding.scope?.wp!==owner || !/^\/returnsheets\/id-ID\/submitted-returnsheets\/[a-f0-9-]{36}\/?$/i.test(binding.route) ||
@@ -40,7 +42,8 @@ function revisionOf(value) {
   return match ? Number(match[1]) : null;
 }
 export function periodOf(value, annual) {
-  const input = String(value || '').trim().toLowerCase();
+  const input = String(value || '').trim().toLowerCase()
+    .replace(/^([a-z]+)\s+((?:19|20)\d{2})\s*[-–]\s*([a-z]+)\s+\2$/,'$1 - $3 $2');
   let year, first, last;
   let match = /^(\d{2})(\d{2})((?:19|20)\d{2})$/.exec(input);
   if (match) [, first, last, year] = match;
@@ -93,6 +96,18 @@ export function matchSptVersions(a,b){
   if(!sameRecord && (new Set(Object.values(fields)).size>1 || !a.receipt || a.receipt!==b.receipt))return null;
   return {...a,receiptFields:fields,recordVerified:sameRecord};
 }
+function matchesSptParts(doc,proof,accept){
+  return Boolean(Array.isArray(proof?.parts) && proof.parts.includes('induk') && (proof.recordId||proof.receipt) &&
+    (doc.recordId||'')===proof.recordId && (doc.receipt||'')===proof.receipt &&
+    doc.parts.length===proof.parts.length && doc.parts.every(part=>accept(part)&&proof.parts.includes(part.name)));
+}
+export function matchesCompletedSptVersion(doc,proof){
+  return matchesSptParts(doc,proof,part=>part.status==='ready');
+}
+export function matchesInspectedSptVersion(doc,proof,rowHash){
+  return Boolean(rowHash&&rowHash===proof?.rowHash&&
+    matchesSptParts(doc,proof,part=>part.status==='ready'||part.name==='induk'&&part.status==='pending'));
+}
 export function sptListContext(row,{fields:c=columns(row),includeListOnly=true}={}) {
   const identify=value=>listRowType(value,{includeListOnly});
   const type = identify(row);
@@ -106,10 +121,10 @@ export function sptListContext(row,{fields:c=columns(row),includeListOnly=true}=
   return {type,form,date,period,amendment:models[0],revision:revisions.size === 1 ? revisionOf(models[0]) : null,
     typeConflict:declaredTypes.size > 1,revisionConflict:revisions.size > 1};
 }
-function readIndex(row, owner, strictReceipts) {
+export function readSptListRow(row, owner, strictReceipts) {
   const c = columns(row);
   const {type,form,date,period,amendment,revision,typeConflict,revisionConflict} =
-    sptListContext(row,{fields:c,includeListOnly:false});
+    sptListContext(row,{fields:c});
   const records = new Set([c.recordid,c.taxreturnrecordid,c.idrekamspt,c.idspt].map(referenceValue).filter(Boolean));
   const record = [...records][0] || '';
   const receiptFields={};let refsConflict=false;
@@ -143,8 +158,10 @@ function partEvidence(item, wp, failed, reusable=false) {
   const error = failed || pages.some(p => p?.IsSuccessful === false || p?.Errors?.length);
   const ready = !error && (item.cap.lengkap === true || reusable) && !filteredSptSource(item.cap.payload) && pages.length > 0 &&
     pages.every(p => p && typeof p === 'object' && p.Payload != null);
-  return {slot:keyOf(spt.jenis,period.label,revision),record:textValue(spt.recordId),receipt:referenceValue(textValue(spt.nomor)),part,
-    linkedRecord:ctx.cuplikanTampilan===true && spt.dariTautanDaftar===true && nativeId.test(spt.recordId??'') && !error &&
+  const record=textValue(spt.recordId),receipt=referenceValue(textValue(spt.nomor));
+  return {slot:keyOf(spt.jenis,period.label,revision),record,receipt,part,
+    linkedIdentity:ctx.cuplikanTampilan===true && spt.dariTautanDaftar===true && !error &&
+      (explicitLinkedIdentityTypes.has(spt.jenis) ? (record ? nativeId.test(record) : Boolean(receipt)) : nativeId.test(record) && !receipt) &&
       pages.length>0 && pages.every(p=>p?.Payload!=null),
     status:error ? 'retry' : ready ? 'ready' : 'pending'};
 }
@@ -161,9 +178,28 @@ export function matchedSptDocument(item,wp,versions){
   return doc && sameDocument(doc,part)?doc:null;
 }
 
+export function observedSptFailures(entries,wp,versions){
+  const failures=new Map();
+  if(!wp||/^0+$/.test(wp))return failures;
+  for(const entry of entries){
+    const {cap,path}=entry;
+    if(cap?.sumber!=='sptdaftar'||path!=='spt/daftar.json'||cap.payload?.isArchieved===true||
+       normalizeId(cap.konteks?.npwp)!==wp||!Array.isArray(cap.bagianSptTeramati))continue;
+    for(const note of cap.bagianSptTeramati){
+      if(note?.failed!==true)continue;
+      const doc=matchedSptDocument(note,wp,versions);
+      if(!doc||note.docKey!==keyOf(wp,doc.type,doc.period,doc.revision))continue;
+      const part=textValue(note.cap.konteks.bagian).toLowerCase();
+      const failure={doc,part,source:path,reason:textValue(note.keterangan)};
+      failures.set(keyOf(doc.type,doc.period,doc.revision,part),failure);
+    }
+  }
+  return failures;
+}
+
 // Plans from material already present. Every attachment requires a source naming that section.
 // Optional failures use the same cap.konteks.spt and cap.konteks.bagian as a capture.
-export function planSptDetails({wp,period,types = forms.map(([type]) => type),items = [],failures = [],strictReceipts=false,allowLinkedRows=false}) {
+export function planSptDetails({wp,period,types = selectableTypes,items = [],failures = [],strictReceipts=false,allowLinkedRows=false}) {
   const owner = normalizeId(wp);
   if (!owner) throw Error('Rencana detail SPT memerlukan satu NPWP.');
   if (!rangeIsValid(period)) throw Error('Periode rencana detail SPT tidak valid.');
@@ -190,7 +226,7 @@ export function planSptDetails({wp,period,types = forms.map(([type]) => type),it
       for (const row of rowsOf(page)) {
         if (!ownsRow(row,owner)) { counts.conflicts++; continue; }
         if (source === 'sptbelum') { counts.drafts++; continue; }
-        const data = readIndex(row,owner,strictReceipts);
+        const data = readSptListRow(row,owner,strictReceipts);
         if (data.conflict) {
           if(strictReceipts && data.type && data.period && data.revision!==null)blocked.add(keyOf(data.type,data.period.label,data.revision));
           counts.conflicts++;continue;
@@ -200,7 +236,7 @@ export function planSptDetails({wp,period,types = forms.map(([type]) => type),it
         if (!data.period) { counts.missing++; continue; }
         if (!inPeriod(data.period,annualTypes.has(data.type),period)) { counts.outside++; continue; }
         if (!data.type) { counts.unknown++; continue; }
-        if (!selected.has(data.type)) { counts.excludedType++; continue; }
+        if (!selectableTypes.has(data.type) || !selected.has(data.type)) { counts.excludedType++; continue; }
         if (data.revision === null) { counts.missing++; continue; }
         const slot = keyOf(data.type,data.period.label,data.revision);
         if(!(data.record||data.receipt)){
@@ -238,25 +274,31 @@ export function planSptDetails({wp,period,types = forms.map(([type]) => type),it
     const {primary,reusable}=queuedSptEvidence(samples);
     evidence.push(partEvidence(primary,owner,false,reusable));
   }
-  const recordLinks=new Map(),recordSlots=new Map();
+  const linkedReferences=new Map(),linkedSlots=new Map();
   for(const part of evidence){
-    if(!part?.linkedRecord||part.receipt)continue;
-    const records=recordLinks.get(part.slot)??new Set(),owners=recordSlots.get(part.record)??new Set();
-    records.add(part.record);owners.add(part.slot);
-    recordLinks.set(part.slot,records);recordSlots.set(part.record,owners);
+    if(!part?.linkedIdentity)continue;
+    const references=linkedReferences.get(part.slot)??{record:new Set(),receipt:new Set(),seenTogether:false};
+    if(part.record && part.receipt)references.seenTogether=true;
+    for(const kind of ['record','receipt'])if(part[kind]){
+      const key=keyOf(kind,part[kind]),owners=linkedSlots.get(key)??new Set();
+      references[kind].add(part[kind]);owners.add(part.slot);linkedSlots.set(key,owners);
+    }
+    linkedReferences.set(part.slot,references);
   }
   for(const [slot,group] of unnumbered){
     if(group.rows!==1||slots.has(slot)||blocked.has(slot))continue;
-    const records=recordLinks.get(slot)??new Set(),[recordId]=records;
-    if(records.size>1||recordId&&recordSlots.get(recordId).size>1){
+    const {record:records,receipt:receipts,seenTogether}=linkedReferences.get(slot)??{record:new Set(),receipt:new Set()};
+    const [recordId]=records,[receipt]=receipts;
+    const competingReference=[['record',recordId],['receipt',receipt]].some(([kind,ref])=>ref &&
+      (linkedSlots.get(keyOf(kind,ref)).size>1 ||
+        [...(referenceSlots.get(keyOf(kind,ref,group.revision))??[])].some(key=>key!==slot)));
+    if(records.size>1||receipts.size>1||competingReference||recordId && receipt && !seenTogether){
       counts.conflicts++;continue;
     }
-    if(!recordId&&!group.linkedRow)continue;
-    if(recordId&&[...(referenceSlots.get(keyOf('record',recordId,group.revision))??[])].some(key=>key!==slot)){
-      counts.conflicts++;continue;
-    }
+    if(!recordId&&!receipt&&!group.linkedRow)continue;
     counts.missing--;
-    slots.set(slot,{...group,records,nativeReceipts:new Set(),receipts:new Set(),receiptFields:{}});
+    slots.set(slot,{...group,records,nativeReceipts:recordId?receipts:new Set(),receipts:recordId?new Set():receipts,
+      receiptFields:receipt?{label:receipt}:{}});
   }
   const documents = [], bySlot = new Map(), periods = new Set();
   for (const [slot,group] of slots) {

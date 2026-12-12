@@ -1,19 +1,21 @@
 import {readPackage,sha256} from '../archive/package.js';
+import {sourceCoverage} from '../archive/source-coverage.js';
 import {renderCatalog} from '../catalog.js';
 import {renderDashboard,renderEntries,renderSpt} from './analysis-views.js';
-import {indexPackage,count,label,receiptFields,rowsOf,typeNames} from './model.js';
+import {indexPackage,count,receiptFields,rowsOf,typeNames} from './model.js';
+import {sourceText,userMessage} from './display-fields.js';
 import {indexedProfileSections} from './profile.js';
 import {openForm} from './spt-forms.js';
-import {qualityNotes,renderQuality} from './quality.js';
+import {packageIssueLabel,qualityNotes,renderQuality,unhashedDiagnosticNote} from './quality.js';
 import {sourceName} from './read-tables.js';
 import {activeRateUpdate,hasSavedRates} from './rate-updates.js';
-import {rateUpdateTools} from './rate-updates-ui.js';
 import {buildIndex} from './kkp-index.js';
 import {box,button,card,detail,el,notice,select,showDialog,toggleSet} from './ui.js';
 import {probisRequests,renderWork} from './work.js';
 import {outputMenus} from './kkp-index-ui.js';
 import {readPref,resetAppearance,setPref} from './preferences.js';
-import {renderTestingPrograms} from './testing-programs.js';
+import {renderHelp} from './help.js';
+import {helpTopics,helpTitles} from './help-topics.js';
 import {renderAppportal} from './appportal-ui.js';
 
 const tabs=[['muat','Muat paket'],['ringkas','Dasbor'],['probis','Probis'],['profil','Profil WP'],['spt','SPT'],['kerja','Kertas Kerja'],['peraturan','Peraturan'],['tabel','Data mentah'],['bantuan','Bantuan']];
@@ -74,7 +76,11 @@ function preferences(){
 function search(){
   const inp=el('input');inp.type='search';inp.placeholder='Menu, bagian profil, jenis dan masa SPT, atau berkas';inp.setAttribute('aria-label','Kata kunci pencarian cepat');const results=box('quick');let hits=[],index=0,limit=12;
   const routes=tabs.filter(([k])=>state.pkg||!needsPackage.has(k)).map(([k,title])=>({title,act:()=>go(k)}));
-  routes.push({title:'Program pengujian',aliases:'prosedur penelaahan dokumen Coretax',act:()=>go('bantuan','program')});
+  for(const topic of helpTopics){
+    if(topic.id==='mulai')continue;
+    routes.push({title:topic.id==='program'?topic.title:'Bantuan · '+topic.title,
+      aliases:topic.id==='program'?topic.aliases:'',act:()=>go('bantuan',topic.id)});
+  }
   if(state.pkg){
     routes.push({title:'Rincian mutu data',aliases:'pencocokan baris CSV dan isi tabel',act:()=>go('muat','mutu')});
     if(state.pkg.report.valid && state.year){
@@ -87,7 +93,7 @@ function search(){
         act:()=>{work.activeIndex=group.key;go('kerja','kkp');}});
     }
     for(const [sec,text] of [['ringkasan','Ringkasan dasbor'],['butir','Semua butir'],['keuangan','Keuangan'],['ppn','PPN & lawan'],['grafik','Laporan grafik'],['potput','PPh potput & buku besar'],['banding','Perbandingan antar-WP']])routes.push({title:text,act:()=>go('ringkas',sec)});
-    for(const [tab,section,title] of [['spt','daftar','Daftar dan isi SPT'],['spt','ringkasan','Ringkasan SPT'],['kerja','kkp','Kertas Kerja Pemeriksaan (KKP)'],['kerja','kka','Kertas Kerja Analisis (KKA)'],['kerja','sim','Simulasi sanksi'],['kerja','ba','Berita acara']]){
+    for(const [tab,section,title] of [['spt','daftar','Daftar dan isi SPT'],['spt','ringkasan','Ringkasan SPT'],['kerja','kkp','Kertas Kerja Pemeriksaan (KKP)'],['kerja','daftar-uji','Daftar uji KKP'],['kerja','kka','Kertas Kerja Analisis (KKA)'],['kerja','sim','Simulasi sanksi'],['kerja','ba','Berita acara']]){
       routes.push({title,act:()=>go(tab,section)});
     }
     for(const s of indexedProfileSections(state.pkg))routes.push({title:'Profil WP · '+s.title,aliases:s.group,act:()=>go('profil',s.id)});
@@ -129,6 +135,18 @@ function password(){
   });
 }
 let loading=false;
+function packageOpenMessage(error){
+  const message=error?.message||'';
+  if(error?.code==='INVALID_ENVELOPE')return 'Bagian awal paket terenkripsi rusak atau formatnya belum didukung.';
+  if(message==='MANIFEST.json tidak ditemukan di dalam paket.')return 'Daftar isi paket tidak ditemukan.';
+  if(message==='Manifest bukan format CAP-PAKET versi 1.')return 'Format daftar isi paket belum didukung.';
+  if(message.startsWith('ZIP tidak dapat dibuka.')){
+    if(message.includes('multi-volume'))return 'Pilih satu berkas ZIP yang utuh.';
+    if(/kapasitas pemutar|melebihi batas/.test(message))return 'Paket melampaui ukuran yang dapat dibuka di pemutar.';
+    return 'Berkas ZIP belum dapat dibuka. Pilih kembali paket yang utuh dari hasil tarikan.';
+  }
+  return userMessage(error,'Paket belum dapat dibuka. Periksa berkas hasil tarikan.');
+}
 async function addPackages(files){
   if(loading || !files.length)return false;
   loading=true;const problems=[];let opened=0;
@@ -147,7 +165,7 @@ async function addPackages(files){
           .reduce((n,e)=>n+rowsOf(e).length,0);
         pkg.formNamespace=(await sha256('spt-view/'+pkg.fileKey)).slice(0,32);
         pkg.fileName=file.name||'Paket lokal';state.packages.set(pkg.fileKey,pkg);selectPackage(pkg.fileKey);opened++;
-      }catch(e){problems.push((file.name||'Paket')+' — '+e.message);}
+      }catch(e){problems.push((file.name||'Paket')+' · '+packageOpenMessage(e));}
     }
     render();notice([opened?opened+' paket dibuka.':'',...problems].filter(Boolean).join(' '),Boolean(problems.length));return opened>0;
   }finally{loading=false;}
@@ -159,18 +177,24 @@ function removePackage(pkg) {
 }
 function importView(root){
   const input=el('input');input.type='file';input.multiple=true;input.accept='.zip,.sedotax';input.className='hidden-file';input.id='filePkg';
-  const picker=el('label','Pilih file','upload');picker.htmlFor=input.id;picker.append(input);
-  const sentence=el('p',null,'headline');sentence.append(el('b','Tarik file paket ke sini'),document.createTextNode(' atau '),picker);
-  const drop=box('drop',sentence,el('p','Pilih satu atau beberapa paket ZIP atau SEDOTAX terenkripsi. Berkas diproses di komputer ini.','hint'));
+  const picker=el('label','Pilih berkas paket','upload');picker.htmlFor=input.id;picker.append(input);
+  const prompt=el('p','Pilih atau seret satu atau beberapa berkas ZIP atau SEDOTAX ke sini.','hint');
+  const drop=box('drop package-import',el('h2','Buka paket Coretax'),prompt,picker);
   input.onchange=()=>{addPackages([...input.files]);input.value='';};
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over');};drop.ondragleave=()=>drop.classList.remove('over');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');addPackages([...e.dataTransfer.files]);};
-  root.append(drop,el('p','Muat paket untuk membuka Dasbor, Profil WP, SPT, Kertas Kerja, dan Data mentah. Probis, Peraturan, dan Bantuan tersedia sejak awal.','hint'));
+  if(!state.packages.size){
+    const capture=el('a','Buka penarik data');
+    capture.href='../app.html';
+    drop.append(capture);
+  }
+  const developerEnabled=tabs.some(([key])=>key==='impor');
   const dev=button('Mode pengembang',()=>{
-    if(tabs.some(([key])=>key==='impor')){developerMode(false);go('muat');}
+    if(developerEnabled){developerMode(false);go('muat');}
     else location.hash='pengembang';
   });
-  dev.setAttribute('aria-pressed',String(tabs.some(([key])=>key==='impor')));root.append(dev);
+  dev.setAttribute('aria-pressed',String(developerEnabled));
+  root.append(drop,box('package-import-options',dev));
   if(!state.packages.size)return;
   const list=card('Paket dalam sesi ini');
   for(const p of state.packages.values()){
@@ -182,21 +206,31 @@ function importView(root){
   const p=state.pkg;const ok=p.report.valid;
   const status=el('p',ok?'Konsisten · Seluruh sidik jari yang diperiksa cocok.':'Perhatian · Integritas paket perlu ditinjau.',ok?'notice':'notice error');
   const summary=el('p',count(p.report.checked)+' berkas diperiksa.'+(p.report.encrypted?' Paket terenkripsi.':''));
-  const hash=el('pre',p.report.manifestHash||'—');
-  const quality=card('Mutu data · paket aktif',status,summary,detail('SHA-256 manifest',hash),detail('Berita acara',el('pre',p.minutes||'Belum tersedia.')));
-  if(p.report.issues.length){const ul=el('ul');for(const message of p.report.issues)ul.append(el('li',message));quality.append(ul);}
-  const partial=p.entries.filter(e=>e.cap?.lengkap===false);quality.append(el('p',partial.length+' berkas ditandai belum lengkap oleh sumber.'));
+  const quality=card('Mutu data · paket aktif',status,summary);
+  if(p.report.unhashedDiagnostic)quality.append(el('p',unhashedDiagnosticNote,'hint'));
+  const requested=sourceCoverage(p.manifest,p.entries).filter(row=>row['Pilihan penarik']==='Dipilih');
+  const missing=requested.filter(row=>row['Berkas di manifest']===0&&row['Berkas terbaca']===0);
+  if(missing.length){
+    const sources=el('ul');
+    for(const row of missing)sources.append(el('li',row.Sumber));
+    quality.append(detail(count(missing.length)+' dari '+count(requested.length)+' sumber tanpa berkas',sources));
+  }
+  const minutes=(p.minutes||'').split(/\r?\n/).filter(line=>line.trim()&&!/^\s*(?:hash|sha-256)\b/i.test(line));
+  quality.append(detail('Berita acara',box('',...(minutes.length?minutes:['Belum tersedia.']).map(line=>el('p',sourceText(line))))));
+  if(p.report.issues.length){const ul=el('ul');for(const message of p.report.issues)ul.append(el('li',packageIssueLabel(message)));quality.append(ul);}
+  const partial=p.entries.filter(e=>e.cap?.lengkap===false);quality.append(el('p',count(partial.length)+' berkas ditandai belum lengkap dalam paket.'));
   const notes=qualityNotes(p);
   quality.append(el('p',['Kritis','Peringatan','Info'].map(level=>level+' '+notes.filter(n=>n.Tingkat===level).length).join(' · '),'hint'),
     button('Rincian mutu data',()=>go('muat','mutu')));
-  root.append(quality);
+  root.prepend(quality);
 }
-function help(root){
-  root.append(toggleSet([['','Panduan dan tarif'],['program','Program pengujian']],state.section==='program'?'program':'',key=>go('bantuan',key)));
-  if(state.section==='program'){renderTestingPrograms(root);return;}
-  rateUpdateTools(root,render);
-  root.append(card('Bantuan',detail('Membuka dan memeriksa paket',el('p','Seret paket ke Muat paket. Untuk paket terenkripsi masukkan kata sandi. Periksa integritas, periode, dan WP aktif sebelum mengolah data.')),detail('Membaca SPT dan data mentah',el('p','Pilih tahun dan buka satu baris pada Daftar SPT untuk melihat induk, lampiran, atau membandingkan pembetulan. Untuk tabel sumber lain, gunakan Profil WP dan Data mentah.')),detail('Kertas kerja dan berita acara',el('p','Tambah butir, catat sumber serta simpulan, lalu unduh berkas kerja sebelum menutup tab. Buka kembali berkas kerja bersama paket dan tahun yang sama.')),detail('Data lokal dan pintasan',el('p','Paket dan catatan sesi dilepas saat tab ditutup. Tema dan peran tersimpan sebagai preferensi. Gunakan Ctrl+K untuk pencarian, 1–9 untuk tab, dan ? untuk daftar pintasan.'))));
-}
+const sections={
+  muat:{mutu:'Mutu data'},
+  ringkas:{ringkasan:'Ringkasan',butir:'Semua butir',keuangan:'Keuangan',ppn:'PPN dan lawan transaksi',grafik:'Laporan grafik',potput:'PPh potput dan buku besar',banding:'Perbandingan antar-WP'},
+  spt:{daftar:'Daftar dan isi',ringkasan:'Ringkasan'},
+  kerja:{kkp:'KKP','daftar-uji':'Daftar uji KKP',kka:'KKA',sim:'Simulasi sanksi',ba:'Berita acara',...Object.fromEntries(Object.entries(outputMenus).map(([key,[title]])=>[key,title]))},
+  probis:{klu:'Pencarian KLU'},bantuan:helpTitles
+};
 function render(){
   const previousTab=state.tab,previousSection=state.section;
   [state.tab,state.section]=route();const root=$('screen');root.replaceChildren();notice('');
@@ -221,12 +255,15 @@ function render(){
     if(!state.pkg&&needsPackage.has(key)){tab.disabled=true;tab.title='Muat paket WP untuk membuka tab ini.';}nav.append(tab);
   }
   nav.append(button('Cari  Ctrl K',search,'tools'),button('Tampilan',preferences,''));
-  const title=tabs.find(t=>t[0]===state.tab)[1];$('crumb').textContent=title+(formLink?' › Formulir':state.section?' › '+label(state.section):'');
+  const title=tabs.find(t=>t[0]===state.tab)[1];
+  const titles=sections[state.tab];
+  const sectionLabel=formLink?'Formulir':titles&&Object.hasOwn(titles,state.section)?titles[state.section]:'';
+  $('crumb').textContent=[title,sectionLabel].filter(Boolean).join(' › ');
   const rateInfo=$('rate-info'),active=activeRateUpdate();
   rateInfo.hidden=!(active || hasSavedRates());
   if(!rateInfo.hidden){
     const label=active?'Tarif bunga pilihan sesi · '+active.source+' · '+active.date:'Ada tarif bunga tersimpan. Sesi ini memakai tarif bawaan.';
-    rateInfo.replaceChildren(document.createTextNode(label+' '),button('Periksa tarif',()=>go('bantuan')));
+    rateInfo.replaceChildren(document.createTextNode(label+' '),button('Periksa tarif',()=>go('bantuan','regulasi')));
   }
   if(state.tab==='muat'){
     if(!state.pkg&&location.hash.startsWith('#/spt/form-'))root.append(card('Buka formulir tertaut',el('p','Pilih paket asal untuk membuka formulir ini.')));
@@ -250,12 +287,14 @@ function render(){
   else if(['profil','tabel'].includes(state.tab))renderEntries(root,state,state.tab==='profil');
   else if(state.tab==='kerja'){
     renderWork(root,state);
+    if(state.section==='daftar-uji'&&(previousTab!=='kerja'||previousSection!==state.section))$('program-test-list-title')?.focus();
     if(Object.hasOwn(outputMenus,state.section)&&(previousTab!=='kerja'||previousSection!==state.section))$(outputMenus[state.section][1])?.focus();
     if(previousTab==='kerja'&&Object.hasOwn(outputMenus,previousSection)&&state.section==='kkp')$('kkp-open-'+previousSection)?.focus();
   }
-  else if(['probis','peraturan'].includes(state.tab))renderCatalog(root,state.tab,{manifest:state.pkg?.manifest,entries:state.pkg?.entries,query:state.query,openBusinessSearch:state.section==='klu',
-    requests:state.pkg?.report.valid && state.year?()=>probisRequests(state):null});
-  else help(root);
+  else if(['probis','peraturan'].includes(state.tab))renderCatalog(root,state.tab,{manifest:state.pkg?.manifest,entries:state.pkg?.entries,forms:state.pkg?.forms,query:state.query,openBusinessSearch:state.section==='klu',
+    requests:state.pkg?.report.valid && state.year?()=>probisRequests(state):null,openPrograms:()=>go('bantuan','program')});
+  else renderHelp(root,state,{focusTopic:previousTab!=='bantuan'||previousSection!==state.section,
+    loadExample:async file=>{if(await addPackages([file]))go('muat');}});
 }
 render();
 const handoff=new URLSearchParams(location.search).get('paket');
@@ -265,5 +304,5 @@ if(handoff){
     const {readHandoff,putHandoff}=await import('../app-handoff.js');const file=await readHandoff(handoff);
     if(!file)throw Error('Paket dari halaman penarikan sudah dilepas. Buka kembali dari hasil tarikan.');
     if(await addPackages([file])){await putHandoff(handoff,null);history.replaceState(null,'',location.pathname+location.hash);}
-  }catch(e){notice(e.message,true);}
+  }catch(e){notice(userMessage(e,'Paket dari halaman penarikan belum dapat dibuka.'),true);}
 }

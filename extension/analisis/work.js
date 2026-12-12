@@ -14,18 +14,30 @@ import {renderDocumentRequestsOutput} from './document-requests-output.js';
 import {renderAssessmentSimulation} from './assessment-simulation-ui.js';
 import {buildIndex,restoreIndexedRows,restoreNotes,validateIndexDocuments} from './kkp-index.js';
 import {outputFilename} from './preferences.js';
-import {probisRequestKey,publicGuide} from '../probis-guide.js';
+import {probisDocumentSource,probisRequestKey,publicGuide} from '../probis-guide.js';
 import {editIndexLine,outputMenus,renderIndex} from './kkp-index-ui.js';
 import {validateBusiness} from './business-work.js';
+import {businessSource} from './business-source.js';
 import {validateBenchmark} from './benchmark-work.js';
 import {benchmarkPanel} from './benchmark-work-ui.js';
 import {identifyRows,markEdit,nextIndexDocumentNumber,planMerge,progressReport,readAudit,readClearedRows,readRemovedDocuments,rowIdentity,showMergePreview,validateTimes,workAuditRows} from './team-work.js';
-import {analysisFields,findingKey,findingReview,reviewOptions,scopeDefaults,scopeOptions,workpaper} from './findings.js';
+import {findingReview,findingReviewKeys,reviewOptions,scopeDefaults,scopeOptions,workpaper} from './findings.js';
+import {validAnalysisField} from './kka-document.js';
+import {kkaEditor} from './kka-editor.js';
+import {buildPaperPreview,paperLayout} from './paper-ui.js';
+import {referenceText,sourceText,userMessage} from './display-fields.js';
+import {sptFieldLabel} from './spt-forms.js';
+import {addProgramTest,readProgramTests} from './program-tests.js';
+import {renderProgramTestList} from './program-test-ui.js';
+import {renderBt01} from './bt01-ui.js';
+import {renderBt02} from './bt02-ui.js';
 import {box,button,card,dataTable,detail,download,el,exportSheets,field,notice,select,showDialog,toggleSet} from './ui.js';
 
 const textFields=['topik','sumber','fakta','simpulan','status','petugas'];
 const statuses=['Belum diuji','Sedang diuji','Selesai','Perlu tindak lanjut'];
 const evidenceOptions=[['none','Hanya lembar pengujian'],['indicative','Indikatif'],['verified','Berbukti berdasarkan dokumen']];
+const workReference=value=>referenceText(value,sptFieldLabel);
+const workSourceCell=(key,value)=>key==='Sumber'?workReference(value):undefined;
 function workRow(row) {
   if(!row || typeof row!=='object' || textFields.some(key=>typeof row[key]!=='string'))throw Error('Format butir kerja tidak dikenali.');
   if(!statuses.includes(row.status))throw Error('Status butir tidak dikenali.');
@@ -44,8 +56,9 @@ function edit(parent,work,row,idx,repaint){
   const form=el('form');const inputs={};
   const labels={topik:'Butir pengujian',sumber:'Sumber / lokasi bukti',fakta:'Fakta yang ditemukan',menurutWp:'Menurut WP',menurutPetugas:'Menurut petugas',simpulan:'Simpulan',petugas:'Petugas',tax:'Jenis pajak',principal:'Potensi pokok berdasarkan pengujian (Rp)'};
   const grid=box('formgrid');
+  const originalSource=sourceText(row.sumber||'');
   for(const [key,title] of Object.entries(labels)){
-    const input=el(['simpulan','fakta'].includes(key)?'textarea':'input');input.value=row[key]??'';
+    const input=el(['simpulan','fakta'].includes(key)?'textarea':'input');input.value=key==='sumber'?originalSource:row[key]??'';
     if(['menurutWp','menurutPetugas','principal'].includes(key)){input.type='number';input.step='any';}
     if(key==='principal')input.min='0';
     if(key==='topik')input.required=true;
@@ -62,8 +75,9 @@ function edit(parent,work,row,idx,repaint){
   form.onsubmit=e=>{
     e.preventDefault();const out={status,evidence,review};
     for(const [k,input] of Object.entries(inputs))out[k]=input.type==='number'?(input.value===''?null:input.valueAsNumber):input.value.trim();
+    if(row.sumber&&inputs.sumber.value===originalSource)out.sumber=row.sumber;
     if(!out.topik){inputs.topik.focus();return;}
-    try{workRow(out);}catch(err){notice(err.message,true);return;}
+    try{workRow(out);}catch(err){notice(userMessage(err),true);return;}
     out.teamId=row.teamId||'manual/'+crypto.randomUUID();
     markEdit(work,'rows',rowIdentity(out),idx===null?null:work.rows[idx],out);
     if(idx===null)work.rows.push(out);else work.rows[idx]=out;
@@ -75,6 +89,18 @@ export function yearWork(state,pkg,year){
   const key=JSON.stringify([pkg.report.manifestHash||pkg.fileKey,year]);
   if(!state.work.has(key))state.work.set(key,{rows:[],drafts:[]});
   return state.work.get(key);
+}
+
+export function programPlanOptions(state){
+  const pkg=state.pkg;
+  if(!pkg?.report.valid||!pkg.years.includes(state.year))return undefined;
+  const wp=pkg.manifest.wp;
+  const active=()=>state.pkg===pkg&&pkg.years.includes(state.year);
+  return {wp:[wp?.nama,wp?.npwp].filter(Boolean).join(' · ')||'WP aktif',years:pkg.years,year:state.year,
+    setYear(year){if(active()&&pkg.years.includes(year))state.year=year;},
+    tests:()=>active()?yearWork(state,pkg,state.year).programTests:{},
+    add:code=>active()&&addProgramTest(yearWork(state,pkg,state.year),code),
+    open:()=>{if(active())state.go('kerja','daftar-uji');}};
 }
 
 export function dashboardIndicationReview(state){
@@ -93,7 +119,7 @@ export function probisRequests(state){
   function assertScope(){
     if(state.pkg!==pkg || String(state.year)!==year || !pkg.report.valid)throw Error('Paket atau tahun berubah. Buka kembali Probis untuk WP yang dipilih.');
   }
-  return {year,years:pkg.years,groups:index.groups,business:work.business||{},
+  return {year,years:pkg.years,groups:index.groups,business:work.business||{},source:businessSource(pkg,year),
     saveBusiness(key,value){
       assertScope();
       const before=work.business?.[key];
@@ -105,12 +131,16 @@ export function probisRequests(state){
     add(row,target,ids){
       assertScope();
       if(!index.groups.some(g=>g.key===target))throw Error('Pilih indeks KKP untuk tahun ini.');
-      const guide=publicGuide(row.code),docs=work.indexDocuments||[],next=[...docs],added=[],numbers=[];
+      const reference={code:row.code,edition:row.year,profile:row.profile};
+      const chosen=work.business?.reference;
+      if(row.profile&&(chosen?.profile!==row.profile||chosen.code!==row.code||chosen.edition!==row.year))
+        throw Error('Tetapkan profil khusus sebagai acuan WP untuk menambahkan saran dokumen.');
+      const guide=publicGuide(row.code,row.profile),docs=work.indexDocuments||[],next=[...docs],added=[],numbers=[];
       let last=nextIndexDocumentNumber(work)-1;
       for(const id of new Set(ids)){
         const choice=guide.documents.find(([key])=>key===id);
         if(!choice)throw Error('Pilih dokumen yang tersedia untuk prosedur ini.');
-        const probis={klu:row.code,edition:row.year,year,procedure:guide.code,check:guide.check,document:id};
+        const probis=probisDocumentSource(reference,year,guide,id);
         const key=probisRequestKey(target,probis),existing=docs.find(d=>d.probis && probisRequestKey(d.index,d.probis)===key);
         if(existing){numbers.push(existing.number);continue;}
         const doc={number:++last,index:target,name:choice[1],status:'Saran',date:'',due:'',reference:'',probis};
@@ -141,22 +171,26 @@ export function renderWork(target,state) {
   if(draftTypes.length)modes.push(['ba','Berita acara']);
   const reviewOnly=state.section==='telaah';
   const isOutput=Object.hasOwn(outputMenus,state.section);
+  const isProgramList=state.section==='daftar-uji';
   let mode=papers[0][0];
   if(reviewOnly)mode='kka';
+  else if(isProgramList)mode='kkp';
   else if(isOutput||state.section==='ba'||modes.some(([k])=>k===state.section))mode=state.section;
   const setYear=select(pkg.years,state.year,v=>{state.year=v;state.repaint();},'Tahun pajak');
   const save=()=>download(new Blob([JSON.stringify({format:'SCV2-KERJA',versi:1,paket:pkg.report.manifestHash,tahun:state.year,rows:work.rows,drafts:work.drafts,
     scopes:work.scopes,analysis:work.analysis,dispositions:work.dispositions,simulation:work.simulation,indexNotes:work.indexNotes,indexDocuments:work.indexDocuments,
     business:work.business||{},benchmark:work.benchmark||[],schedule:work.schedule,documentScope:work.documentScope,removedDocuments:work.removedDocuments||[],
-    indicationReviews:work.indicationReviews||{},indicationLoanRate:work.indicationLoanRate??null,
+    indicationReviews:work.indicationReviews||{},indicationLoanRate:work.indicationLoanRate??null,programTests:work.programTests||{},
     clearedRows:work.clearedRows||[],editTimes:work.editTimes,auditLog:readAudit(work.auditLog,work.editTimes)},null,2)],{type:'application/json'}),outputFilename('Berkas-kerja-'+state.year,'json',wp));
   const picker=el('input');picker.type='file';picker.accept='.json';picker.className='hidden-file';
   picker.onchange=async()=>{
     const file=picker.files?.[0],expectedYear=state.year;if(!file)return;
     try{
-      const v=JSON.parse(await file.text());
+      const contents=await file.text();
+      let v;
+      try{v=JSON.parse(contents);}catch{throw Error('Isi berkas tidak dikenali. Pilih berkas yang sebelumnya diunduh dari Kertas Kerja.');}
       if(state.pkg!==pkg||state.year!==expectedYear)throw Error('Pilihan paket atau tahun berubah. Buka kembali berkas pada ruang kerja yang dimaksud.');
-      if(v.format!=='SCV2-KERJA'||v.versi!==1||!v.paket||v.paket!==pkg.report.manifestHash||v.tahun!==state.year||!Array.isArray(v.rows)||!Array.isArray(v.drafts))throw Error('Lembar ini harus berasal dari paket dan tahun yang sama.');
+      if(v?.format!=='SCV2-KERJA'||v.versi!==1||!v.paket||v.paket!==pkg.report.manifestHash||v.tahun!==state.year||!Array.isArray(v.rows)||!Array.isArray(v.drafts))throw Error('Lembar ini harus berasal dari paket dan tahun yang sama.');
       const incoming=identifyRows(restoreIndexedRows(v.rows,v.rows.map(workRow),index()));
       const indexNotes=restoreNotes(v.indexNotes,index());
       const indexDocuments=validateIndexDocuments(v.indexDocuments,index(),state.year);
@@ -165,33 +199,45 @@ export function renderWork(target,state) {
       }
       const scopes={...scopeDefaults,...v.scopes},analysis=v.analysis||{},dispositions=v.dispositions||{};
       if(!Object.entries(scopes).every(([key,value])=>Object.hasOwn(scopeDefaults,key)&&scopeOptions.some(([v])=>v===value)) ||
-         !Object.entries(analysis).every(([key,value])=>Object.hasOwn(analysisFields,key)&&typeof value==='string') ||
+         !Object.entries(analysis).every(([key,value])=>validAnalysisField(key,value)) ||
          !Object.entries(dispositions).every(([key,value])=>key.startsWith('[')&&reviewOptions.includes(value)))throw Error('Isian lingkup, KKA atau penelaahan tidak dikenali.');
       validateDrafts(v.drafts);
       const simulation=validateSimulation(v.simulation,state.year);
       if(v.drafts.some(d=>d.npwp!==pkg.manifest.wp?.npwp||d.year!==state.year))throw Error('Berita acara menggunakan WP atau tahun lain.');
       const data={rows:incoming,clearedRows:readClearedRows(v.clearedRows,incoming,index()),drafts:v.drafts,scopes,analysis,dispositions,simulation,indexNotes,indexDocuments,
         documentScope:v.documentScope===undefined?undefined:validateDocumentScope(v.documentScope),removedDocuments:readRemovedDocuments(v.removedDocuments,indexDocuments),
-        indicationReviews:validateIndicationReviews(v.indicationReviews),indicationLoanRate:validateLoanRate(v.indicationLoanRate),
+        indicationReviews:validateIndicationReviews(v.indicationReviews),indicationLoanRate:validateLoanRate(v.indicationLoanRate),programTests:readProgramTests(v.programTests),
         schedule:v.schedule===undefined?undefined:validateSchedule(v.schedule),business:validateBusiness(v.business),benchmark:validateBenchmark(v.benchmark)};
       data.editTimes=validateTimes(v.editTimes,data);
       data.auditLog=readAudit(v.auditLog,data.editTimes);
       const apply=(result,merged=false)=>{
         if(merged){
           try{result.indexDocuments=validateIndexDocuments(result.indexDocuments,index(),state.year);}
-          catch(e){notice('Penggabungan dibatalkan. '+e.message,true);return;}
+          catch(e){notice('Penggabungan dibatalkan. '+userMessage(e),true);return;}
         }
         Object.assign(work,result);state.repaint();notice(merged?'Isian berkas kerja telah digabungkan.':'Berkas kerja berhasil dimuat.');
       };
-      if(work.rows.length||work.clearedRows?.length||work.drafts.length||work.indexDocuments.length||work.documentScope||work.removedDocuments?.length||Object.keys(work.analysis).length||Object.keys(work.dispositions).length ||Object.keys(work.indexNotes).length||
+      if(work.rows.length||work.clearedRows?.length||work.drafts.length||work.indexDocuments.length||work.documentScope||work.removedDocuments?.length||Object.keys(work.analysis).length||Object.keys(work.dispositions).length ||Object.keys(work.indexNotes).length||Object.keys(work.programTests||{}).length||
            work.schedule||Object.keys(work.indicationReviews||{}).length||work.indicationLoanRate||work.editTimes?.[JSON.stringify(['indicationLoanRate','rate'])]||
            Object.keys(work.business||{}).length||work.benchmark?.length||work.editTimes?.[JSON.stringify(['benchmark','acuan'])]||work.simulation.end||work.simulation.cases.length||Object.keys(scopeDefaults).some(k=>scopeDefaults[k]!==work.scopes[k])){
         const plan=planMerge(work,data),close=()=>document.getElementById('dialog').close();
-        showDialog('Pratinjau berkas kerja',showMergePreview(plan,{merge:result=>{close();apply(result,true);},replace:()=>{close();apply(data);}}));
+        showDialog('Pratinjau berkas kerja',showMergePreview(plan,{merge:result=>{close();apply(result,true);},replace:()=>{close();apply(data);}},index()));
       }else apply(data);
-    }catch(e){notice('Berkas kerja gagal dibuka. '+e.message,true);}finally{picker.value='';}
+    }catch(e){notice('Berkas kerja gagal dibuka. '+userMessage(e),true);}finally{picker.value='';}
   };
   const navigation=toggleSet(modes,isOutput?'kkp':mode,s=>state.go('kerja',s));
+  navigation.classList.add('work-formats');
+  navigation.setAttribute('role','group');
+  navigation.setAttribute('aria-label','Format kertas kerja');
+  const formatNotes={kka:'ND-306',kkp:'SE-08',...(state.role==='AR'?{ba:'SP2DK / BAP2DK'}:{})};
+  [...navigation.children].forEach((control,i)=>{
+    const note=formatNotes[modes[i][0]];
+    if(!note)return;
+    const caption=el('small',note);
+    caption.setAttribute('aria-hidden','true');
+    control.setAttribute('aria-description',note);
+    control.append(caption);
+  });
   const shortcuts=box('toolbar');
   for(const type of draftTypes)shortcuts.append(button('Susun '+type,()=>{
     state.draftType=type;
@@ -200,26 +246,40 @@ export function renderWork(target,state) {
   if(state.role==='Penelaah')shortcuts.append(button('Telaah temuan KKA',()=>state.go('kerja','telaah')));
   shortcuts.setAttribute('role','group');
   shortcuts.setAttribute('aria-label','Pintasan '+state.role);
-  target.append(card('Kertas Kerja',box('toolbar',setYear,button('Unduh berkas kerja',save),button('Buka berkas kerja',()=>picker.click()),picker),navigation,shortcuts));
+  const yearAndFiles=box('toolbar',setYear,button('Unduh berkas kerja',save),button('Buka berkas kerja',()=>picker.click()),picker);
+  const scopeControl=['kka','kkp'].includes(mode)&&!reviewOnly&&!isProgramList?select(scopeOptions,work.scopes[mode],value=>{
+    work.scopes[mode]=value;markEdit(work,'scopes',mode);state.repaint();
+  },'Temuan yang dimasukkan'):null;
+  const top=card('Kertas Kerja',box('section-switcher',navigation,yearAndFiles),
+    box('section-switcher work-utilities',shortcuts.childElementCount?shortcuts:null,scopeControl));
+  top.classList.add('work-heading');
+  target.append(top);
   if(!pkg.report.valid){target.append(card('Integritas paket perlu diperiksa',el('p','Buka rincian pada Muat paket sebelum menyusun kertas kerja.')));return;}
+  if(isProgramList){renderProgramTestList(target,state,work);return;}
+  const issuedCheck=mode==='bt01'?renderBt01:mode==='bt02'?renderBt02:null;
+  if(issuedCheck){
+    target.append(button('Kembali ke daftar indeks',()=>state.go('kerja','kkp')));
+    issuedCheck(target,state,work);return;
+  }
   const progress=progressReport(pkg,state.year,work,index());
-  const showAudit=()=>showDialog('Jejak audit berkas kerja',dataTable(workAuditRows(work),{wp,name:'Riwayat perubahan',empty:'Belum ada perubahan tercatat.'}));
-  target.append(card('Kemajuan pekerjaan '+state.year,el('p',progress.total?progress.done+' dari '+progress.total+' butir dan baris telah dikerjakan ('+progress.percent+'%).':'Belum ada butir atau baris KKP untuk tahun ini.'),
+  const showAudit=()=>showDialog('Jejak audit berkas kerja',dataTable(workAuditRows(work,index()),{wp,name:'Riwayat perubahan',empty:'Belum ada perubahan tercatat.'}));
+  const progressPanel=card('Kemajuan pekerjaan '+state.year,el('p',progress.total?progress.done+' dari '+progress.total+' butir dan baris telah dikerjakan ('+progress.percent+'%).':'Belum ada butir atau baris KKP untuk tahun ini.'),
     el('p',progress.counts.map(([name,n,all])=>name+' '+n+'/'+all).join(' · '),'hint'),
-    button('Excel laporan progres',()=>exportSheets(progress.sheets,'Kemajuan-WP-'+state.year,wp)),
-    button('Lihat jejak audit',showAudit)));
-  if(mode==='ba'){renderDrafts(target,state,pkg,work);return;}
-  if(mode==='sim'){renderSanksi(target,state,work);return;}
+    box('toolbar',button('Excel laporan progres',()=>exportSheets(progress.sheets,'Kemajuan-WP-'+state.year,wp)),
+      button('Lihat jejak audit',showAudit)));
+  if(mode==='ba'){renderDrafts(target,state,pkg,work);target.append(progressPanel);return;}
+  if(mode==='sim'){renderSanksi(target,state,work);target.append(progressPanel);return;}
   if(isOutput){
     target.append(button('Kembali ke daftar indeks',()=>state.go('kerja','kkp')));
     const renderOutput={jadwal:renderInspectionSchedule,dok:renderDocumentRequestsOutput,ts:renderTemporaryFindings,'simulasi-kkp':renderAssessmentSimulation,tl:renderFindingReport,ti:renderFindingReport};
-    renderOutput[mode](target,state,work,index(),mode);return;
+    renderOutput[mode](target,state,work,index(),mode);target.append(progressPanel);return;
   }
   if(reviewOnly){
     const doc=workpaper(pkg,state.year,work,'kka',state.role,index());
-    target.append(reviewPanel(doc,work,wp,state));return;
+    target.append(reviewPanel(doc,work,wp,state),progressPanel);return;
   }
   if(mode==='kkp'){
+    target.append(box('toolbar',button('Daftar uji',()=>state.go('kerja','daftar-uji'))));
     renderIndex(target,state,work,index());
     target.append(benchmarkPanel(pkg,state.year,work.benchmark||[],rows=>{
       const before=work.benchmark||[];
@@ -227,6 +287,7 @@ export function renderWork(target,state) {
     }));
   }
   const reports=work.rows.map(r=>asReport(r,state.role));
+  const linkedReports=new Set(reports.filter((row,i)=>Boolean(work.rows[i].kkpLine)));
   const output=()=>workpaper(pkg,state.year,work,mode,state.role,mode==='kka'?index():undefined);
   const doc=output();
   const title=doc.title;
@@ -234,32 +295,29 @@ export function renderWork(target,state) {
     button('Excel kertas kerja',()=>exportSheets(output().sheets,mode.toUpperCase()+'-'+state.year,wp,mode==='kka'?'L-0':undefined)),button('Word',async()=>{
     const name=outputFilename(mode.toUpperCase()+'-'+state.year,'docx',wp);
     const companionWorkbook=mode==='kka'?outputFilename('KKA-'+state.year,'xlsx',wp):undefined;
-    try{download(await createDocx({...output(),companionWorkbook}),name);}catch(e){notice(e.message,true);}
+    try{download(await createDocx({...output(),companionWorkbook}),name);}catch(e){notice(userMessage(e),true);}
   }),button('Cetak / PDF',()=>printOutput(output())));
   const summary=work.rows.filter(r=>r.status==='Selesai').length+' dari '+count(work.rows.length)+' butir selesai.';
-  target.append(card(title,el('p','Hasil pengujian · '+summary,'hint'),controls,dataTable(reports,{wp,name:'Lembar kerja',openRow:r=>{
+  const manualReview=card('Butir pengujian',el('p',summary,'hint'),dataTable(reports,{wp,name:'Lembar kerja',
+    displayCell:(key,value,row)=>linkedReports.has(row)?workSourceCell(key,value):undefined,openRow:r=>{
     const i=reports.indexOf(r),row=work.rows[i];
-    if(row.kkpLine)editIndexLine(index().byId.get(row.kkpLine),work,state.repaint,wp);
+    if(row.kkpLine)editIndexLine(index().byId.get(row.kkpLine),work,state.repaint,pkg);
     else edit(target,work,row,i,state.repaint);
-  },empty:'Belum ada butir. Tambahkan butir pengujian atau pilih fakta dari data sumber di bawah.'})));
+  },empty:'Belum ada butir. Tambahkan butir pengujian atau pilih fakta dari data sumber di bawah.'}));
   if(mode==='kka'){
-    const views=doc.figures.tables.map(t=>{
-      const [columns,...lines]=t.rows;
-      const records=lines.map(r=>Object.fromEntries(columns.map((key,i)=>[key,r[i]])));
-      return detail(t.title,dataTable(records,{name:t.title,wp,filename:'KKA-'+t.key+'-'+state.year}));
-    });
-    target.append(card('Dasar angka KKA · L-13',...views,...doc.figures.notes.map(note=>el('p',note,'hint')),
-      el('p','Simpan unduhan Word dan Excel KKA di folder yang sama agar tautan dari Word dapat membuka rincian L-13.','hint')));
-    const grid=box('formgrid');
-    for(const [key,title] of Object.entries(analysisFields)){
-      const input=el('textarea');input.value=work.analysis[key]??'';input.oninput=()=>{work.analysis[key]=input.value;};input.onchange=()=>markEdit(work,'analysis',key);
-      grid.append(field(title,input));
-    }
-    target.append(card('Kriteria dan usulan KKA',grid));
+    const preview=box('work-paper-live',buildPaperPreview(doc));
+    let frame;
+    const refreshPreview=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>{if(preview.isConnected)preview.replaceChildren(buildPaperPreview(doc.preview()));});
+    };
+    const companionHint=el('p','Simpan Word dan Excel KKA di folder yang sama untuk membuka tautan lampiran dari Word.','hint');
+    target.append(card(title+' · '+state.year,controls,companionHint),paperLayout(kkaEditor(work,refreshPreview),preview));
+  }else{
+    target.append(card(title,controls));
   }
-  const choice=select(scopeOptions,work.scopes[mode],value=>{work.scopes[mode]=value;markEdit(work,'scopes',mode);state.repaint();},'Temuan yang dimasukkan');
   const omittedAmount=doc.excludedPrincipal!==null?' Pokok indikatif terisi yang dikeluarkan Rp'+count(doc.excludedPrincipal)+'.':'';
-  target.append(card('Lingkup keluaran '+mode.toUpperCase(),choice,
+  target.append(progressPanel,manualReview,card('Lingkup keluaran '+mode.toUpperCase(),
     el('p',doc.selected.length+' butir disertakan. '+doc.excluded.length+' butir indikatif dikeluarkan.'+omittedAmount),
     dataTable(doc.summary,{wp,name:'Potensi pokok per jenis',empty:'Belum ada butir dalam pilihan ini.'})));
   target.append(reviewPanel(doc,work,wp,state));
@@ -267,20 +325,21 @@ export function renderWork(target,state) {
 }
 function reviewPanel(doc,work,wp,state){
   const audit=doc.all.map(f=>({Klasifikasi:f.status,Jenis:f.kind,Periode:f.period,Rincian:f.detail,Sumber:f.source,
-    'Potensi pokok (Rp)':f.amount===''?null:f.amount,Penelaahan:findingReview(work,f)}));
-  return card('Rincian dan penelaahan temuan',dataTable(audit,{wp,name:'Daftar temuan',openRow:r=>{
-    const finding=doc.all[audit.indexOf(r)],id=findingKey(finding);
+    'Potensi pokok (Rp)':f.amount===''?null:f.amount,Penelaahan:findingReview(work,f,state.year)}));
+  return card('Rincian dan penelaahan temuan',dataTable(audit,{wp,name:'Daftar temuan',
+    displayCell:workSourceCell,openRow:r=>{
+    const finding=doc.all[audit.indexOf(r)];
     const picker=select(reviewOptions,r.Penelaahan,v=>{
       if(finding.indicationRuleId){
         const reviews=work.indicationReviews??={},key=finding.indicationRuleId;
         const before=reviews[key]??'pending',next={'Dalam pengujian':'pending','Terjelaskan':'explained','Tidak relevan':'inapplicable'}[v];
         reviews[key]=next;markEdit(work,'indicationReviews',key,before,next);
       }else{
-        for(const key of new Set([id,...(finding.reviewKeys||[])])){
+        for(const key of findingReviewKeys(finding,state.year)){
           const before=work.dispositions[key];work.dispositions[key]=v;markEdit(work,'dispositions',key,before,v);
         }
       }
       document.getElementById('dialog').close();state.repaint();},'Hasil penelaahan');
-    showDialog('Penelaahan temuan',box('stack',el('p',r.Rincian),el('p',r.Sumber),picker));
+    showDialog('Penelaahan temuan',box('stack',el('p',sourceText(r.Rincian)),el('p',workReference(r.Sumber)),picker));
   }}));
 }

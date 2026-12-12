@@ -1,91 +1,129 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" data-design="clarity">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Penarik data · Scraping Coretax Versi 2</title>
-  <link rel="stylesheet" href="app-style.css"><script type="module" src="app-main.js"></script>
+  <title>Clarity · Penarik data Coretax</title>
+  <link rel="icon" href="brand.svg">
+  <link rel="stylesheet" href="app-style.css">
+  <script type="module" src="app-clarity.js"></script>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="mark" aria-hidden="true">C2</span><div><h1>Scraping Coretax Versi 2</h1><p>Penarik data Coretax · Baca-saja</p></div></div>
-  <div class="actions"><span id="connection" role="status">Memeriksa tab…</span><button id="recheck">Cek ulang</button><button id="open-coretax" hidden>Buka Coretax</button><a href="analisis/index.html">Buka Analisis</a></div>
-</header>
+<header class="top"><div class="top-content"><button class="brand" data-page="capture" aria-label="Coretax · Penarik data">
+<img width="36" height="36" src="brand.svg" alt="">
+<strong>Coretax</strong><small>V2</small></button><nav class="top-nav" aria-label="Ruang kerja"><button data-page="capture"><i data-icon="CloudDownload" data-size="19" aria-hidden="true"></i><span>Penarikan</span></button><button data-page="results"><i data-icon="PackageOpen" data-size="19" aria-hidden="true"></i><span>Hasil &amp; paket</span><small id="result-count" hidden></small></button><button data-page="history"><i data-icon="History" data-size="19" aria-hidden="true"></i><span>Catatan proses</span></button></nav>
+<div class="utilities"><div class="connection"><span id="connection" role="status">Memeriksa tab…</span><button id="recheck" title="Cek ulang" aria-label="Cek ulang"><i data-icon="RefreshCw" data-size="16" aria-hidden="true"></i></button></div><button hidden id="open-coretax">Buka Coretax</button><button id="tools" aria-expanded="false" aria-controls="tools-menu" type="button" class="icon-btn" aria-label="Menu lainnya" title="Menu lainnya"><i data-icon="Menu" data-size="20" aria-hidden="true"></i></button></div>
+<nav id="tools-menu" aria-label="Menu lainnya" hidden><button data-page="security"><i data-icon="ShieldCheck" data-size="19" aria-hidden="true"></i><span>Keamanan</span></button><button data-page="help"><i data-icon="CircleHelp" data-size="19" aria-hidden="true"></i><span>Panduan</span></button><a class="analysis" href="analisis/index.html"><i data-icon="ChartNoAxesCombined" data-size="17" aria-hidden="true"></i><span>Buka Analisis</span><i data-icon="ArrowUpRight" data-size="15" aria-hidden="true"></i></a></nav></div></header>
 <main>
-  <section id="unlock-panel" hidden><h2>Simpanan terkunci</h2><form id="unlock-form" class="actions"><label>Kata sandi simpanan<input id="unlock-pass" type="password" autocomplete="current-password" required></label><button class="primary">Buka</button></form></section>
-  <aside class="notice"><strong>Hanya untuk kepentingan dinas.</strong> Ambil data WP yang termasuk dalam penugasan Anda. Simpan berkas hasilnya di perangkat dinas.
-    <details><summary>Keterangan penggunaan</summary><p>Pilih satu WP sesuai penugasan. Periksa identitas WP, periode, dan isi paket sebelum menggunakannya untuk pengawasan atau pemeriksaan.</p></details>
-  </aside>
-  <fieldset id="workspace">
-    <section><h2><span>1</span>Penugasan</h2><p class="hint">Nama penarik dan dasar penugasan akan tercantum di berita acara.</p>
-      <div class="triple">
-        <label>Peran<select id="role"><option value="pemeriksa">Pemeriksa (SP2)</option><option value="ar">Account Representative (pengawasan)</option><option value="penelaah">Penelaah / supervisor</option><option value="lain">Lainnya</option></select></label>
-        <label>Jenis dasar penugasan<select id="basis"><option value="SP2">SP2 (Surat Perintah Pemeriksaan)</option><option value="SP2DK">SP2DK / pengawasan</option><option value="ST">Surat tugas</option><option value="ND">Nota dinas</option><option value="RUTIN">Penelaahan rutin</option><option value="LAIN">Lainnya</option></select></label>
-        <label>Nama penarik<input id="officer" autocomplete="off" placeholder="Nama untuk berita acara"></label>
-        <label>NIP (opsional)<input id="nip" autocomplete="off"></label><label>Nomor dasar penugasan (opsional)<input id="letter" autocomplete="off" placeholder="Nomor surat atau alasan penelaahan"></label><label>Tanggal (opsional)<input id="date" type="date"></label>
-      </div>
-      <label>NPWP yang ditarik<textarea id="ids" rows="1" inputmode="numeric" placeholder="NPWP sesuai penugasan" aria-describedby="id-status" autocomplete="off"></textarea></label>
-      <div class="actions"><label class="file">Muat NPWP dari berkas<input type="file" id="id-file" accept=".txt,.csv"></label><small id="id-status" role="status">Satu NPWP untuk setiap tarikan.</small></div>
-    </section>
-    <section><h2><span>2</span>Data yang ditarik</h2>
-      <div class="double"><div><h3>Periode (masa pajak)</h3><div class="double compact">
-        <label>Dari bulan<select id="month-start"></select></label><label>Dari tahun<select id="year-start"></select></label>
-        <label>Sampai bulan<select id="month-end"></select></label><label>Sampai tahun<select id="year-end"></select></label>
-      </div><p class="hint" id="period-info"></p><h3>Jenis SPT</h3><div id="forms" class="chips"></div></div>
-      <div><h3>Sumber data</h3><div id="sources"></div>
-        <div id="ledger-options" hidden><label class="check"><input id="ledger-cancel" type="checkbox" aria-describedby="ledger-help">Sertakan transaksi buku besar yang dibatalkan</label>
-          <p class="hint" id="ledger-help">Pilihan ini berlaku untuk transaksi yang tersedia pada sumber. Baris dengan status pembatalan yang belum diketahui tetap disimpan. Total pembanding mengikuti filter pada sumbernya.</p></div>
-      </div></div>
-    </section>
-    <section><h2><span>3</span>Cara menarik</h2><p>Biarkan beranda Coretax terbuka setelah Anda login di Chrome ini. Ekstensi mencari NPWP dan membuka sumber pilihan di tab kerja saat Anda memilih <strong>Mulai tarik</strong>.</p>
-      <details id="manual-sources" open><summary>Tambahkan tabel atau berkas sendiri (opsional)</summary><p class="hint">Gunakan pilihan ini jika Anda ingin menyertakan tabel tambahan atau ekspor JSON/CSV.</p>
-      <div class="double"><label>Sumber yang ditambahkan<select id="source"></select></label><label id="spt-field" hidden>Jenis SPT sumber<select id="spt"></select></label></div>
-      <p class="hint" id="list-types-hint" hidden>Penarik membaca jenis SPT dari setiap baris daftar. Pilih jenis yang diperlukan pada bagian Data yang ditarik. Bila semua jenis dipilih, baris dengan jenis yang belum dikenali tetap disimpan sesuai sumber.</p>
-      <label class="check" id="undated-field" hidden><input type="checkbox" id="undated-general">Sumber tabel umum ini tidak mencantumkan masa pajak.</label>
-      <label class="check"><input id="scope-ok" type="checkbox" aria-describedby="scope-help">Saya sudah mencocokkan WP dan keterangan masa yang tersedia pada sumber.</label>
-      <p id="scope-help" class="issue" hidden>Cocokkan WP dan masa pada tabel atau berkas, lalu centang kotak di atas untuk menambahkan sumber.</p>
-      <div class="double"><div><h3>Tabel di tab Coretax</h3><label>Tab yang digunakan<select id="tab"></select></label><button id="list-tables">Daftar tabel di halaman</button>
-        <div id="table-pick" hidden><label>Tabel yang terlihat<select id="table"></select></label><button id="add-table">Tambahkan tabel</button>
-          <details id="pagination-options" hidden><summary>Ambil beberapa halaman</summary><p class="hint">Pada daftar SPT Dilaporkan, penarik mencocokkan WP di panel Coretax dan menyimpan indeks lintas masa. Tabel lain memerlukan NPWP pemilik pada setiap baris. Hitungan dimulai dari halaman yang terbuka.</p><label>Jumlah halaman maksimal<input id="page-limit" type="number" min="1" max="100" value="5"></label>
-            <div class="actions"><button id="collect-pages">Mulai baca halaman</button><button id="pause-pages" hidden>Jeda pembacaan</button><button id="stop-pages" hidden>Hentikan pembacaan</button></div><p id="page-status" role="status"></p>
-          </details></div>
-      </div><div><h3>Berkas ekspor</h3><label class="file">Tambahkan JSON atau CSV<input type="file" id="source-files" multiple accept=".json,.csv"></label><p class="hint">Berkas diproses di perangkat ini. Satu berkas harus berisi data untuk satu WP dan periode terpilih.</p></div></div>
-      <details id="batch"><summary>Ambil beberapa tabel dari tab yang sudah terbuka</summary>
-        <p class="hint">Isi NPWP dan masa di atas, lalu pindai tab Coretax. Pilih kategori untuk setiap tabel yang diperlukan. Penarik memeriksa NPWP pada setiap baris. Untuk SPT, buku besar, dan bukti potong, penarik juga mencocokkan masa pajak.</p>
-        <label>Halaman maksimal per tabel<input id="batch-page-limit" type="number" min="1" max="100" value="1"></label><p class="hint">Isi 1 untuk mengambil halaman yang sedang terbuka. Untuk beberapa halaman, penarik menggunakan tombol halaman berikutnya di setiap tabel dan mencatat jumlah baris per halaman.</p>
-        <div class="actions"><button id="batch-scan">Pindai tab Coretax</button><button id="batch-add" disabled>Tambahkan tabel terpilih</button><button id="batch-pause" hidden>Jeda</button><button id="batch-stop" hidden>Hentikan</button></div>
-        <div id="batch-rows"></div><p id="batch-status" role="status"></p>
-      </details>
-      </details><div id="queue"></div><label class="check"><input id="dedupe" type="checkbox" checked>Lewati salinan identik dari sumber yang sama dalam tarikan ini.</label>
-    </section>
-    <section><h2><span>4</span>Tarik data</h2><details><summary>Bagaimana prosesnya?</summary><p>Mulai tarik membaca sumber yang dapat dicocokkan dengan penugasan dan membuat satu ZIP untuk WP ini. Anda juga bisa menggunakan berkas ekspor yang sudah ditambahkan. Berita acara mencatat sumber yang masuk ke paket.</p></details>
-      <label class="check notice"><input type="checkbox" id="consent">Saya menarik data sesuai penugasan dan akan menjaga kerahasiaannya.</label>
-      <p class="hint">Pilih Pratinjau WP untuk memeriksa identitas dan versi SPT dalam periode pilihan. Anda juga dapat langsung memilih Mulai tarik. Sumber yang belum berhasil dibaca akan tercantum dalam catatan hasil.</p>
-      <div id="preview-index-options" hidden><p class="hint">Periode dan jenis SPT menentukan versi yang ditampilkan pada pratinjau.</p>
-        <label>Halaman daftar maksimal untuk pratinjau<input type="number" id="preview-index-limit" min="1" max="100" value="100"></label>
-        <label class="check"><input type="checkbox" id="preview-save" autocomplete="off" aria-describedby="preview-save-hint">Simpan kemajuan pratinjau daftar SPT untuk penugasan ini di perangkat</label>
-        <p class="hint" id="preview-save-hint"></p></div>
-      <div class="actions"><button id="preview">Pratinjau WP</button><button id="start" class="primary" disabled>Mulai tarik</button><button id="pack-queue" hidden>Kemas isi antrean</button><button id="pause" hidden>Jeda</button><button id="stop" class="danger" hidden>Hentikan</button></div>
-      <div class="actions" id="preview-read-actions"></div><p id="preview-read-status" role="status"></p>
-      <div id="capture-progress" hidden>
-        <p id="progress-label"></p>
-        <progress id="progress" aria-labelledby="progress-label" aria-describedby="progress-estimate"></progress>
-        <p id="progress-estimate" class="hint"></p>
-      </div>
-      <p id="status" role="status"></p>
-      <div id="preview-recovery"></div><div id="pending-jobs"></div>
-      <div id="preview-box"></div><div id="other-preview"></div>
-      <div class="actions spread"><h3>Catatan proses</h3><label class="check"><input type="checkbox" id="problems">Hanya masalah</label></div><ol id="log"></ol>
-    </section>
-    <section><h2><span>5</span>Hasil &amp; paket</h2><div id="results"></div>
-      <details><summary>Log penarikan (jejak audit)</summary><p>Log mencatat tarikan, pembuatan paket, dan penghapusan simpanan. Setiap entri memuat sidik jari entri sebelumnya.</p><button id="audit">Unduh log (CSV)</button></details>
-      <details open><summary>Keamanan simpanan di Chrome ini</summary><p id="security"></p><div id="encryption"><div class="double"><label>Kata sandi baru (min. 10 karakter)<input type="password" id="new-pass" autocomplete="new-password"></label><label>Ulangi kata sandi<input type="password" id="repeat-pass" autocomplete="new-password"></label></div><button id="encrypt">Aktifkan enkripsi</button></div>
-        <button id="lock" hidden>Kunci simpanan</button><label class="retention">Hapus otomatis setelah (hari)<input id="retention" type="number" min="7" max="730" value="90"></label><button id="save-retention">Simpan masa retensi</button><hr><button id="wipe" class="danger">Hapus semua data WP</button>
-      </details>
-    </section>
-  </fieldset>
-  <p id="notice" role="alert" aria-live="assertive"></p>
+<section hidden id="unlock-panel"><h2>Simpanan terkunci</h2><form class="actions" id="unlock-form"><label>Kata sandi simpanan<input autocomplete="current-password" id="unlock-pass" required type="password"/></label><button class="primary">Buka</button></form></section>
+<fieldset id="workspace">
+<div class="screen" id="page-capture">
+<h1 class="visually-hidden">Penarikan data</h1><nav class="steps" aria-label="Tahapan penarikan">
+<button data-step="0"><span>1</span>Penugasan</button><button data-step="1"><span>2</span>Cakupan data</button><button data-step="2"><span>3</span>Cara menarik</button><button data-step="3"><span>4</span>Konfirmasi</button></nav>
+<div class="wizard"><div class="guide"><div class="art"><img src="clarity.svg" width="260" height="195" alt=""></div>
+<div><h2 id="guide-title" tabindex="-1">Penugasan</h2><p id="guide-description"></p></div><div class="disclaimer"><i data-icon="ShieldCheck" data-size="18" aria-hidden="true"></i><div><b>Hanya untuk kepentingan dinas</b><p>Ambil data sesuai penugasan dan simpan hasilnya di perangkat dinas.</p></div></div></div>
+<div class="step-content"><section class="panel assignment" id="penugasan">
+<div class="fields">
+<div class="field wide id-field"><label for="ids">NPWP wajib pajak</label>
+<div class="identity"><div class="with-icon"><i data-icon="IdCard" data-size="18" aria-hidden="true"></i><textarea aria-describedby="id-status" autocomplete="off" id="ids" inputmode="numeric" placeholder="Masukkan 15 atau 16 digit" rows="1"></textarea></div>
+<label class="upload" title="Muat NPWP dari TXT atau CSV"><i data-icon="Upload" data-size="16" aria-hidden="true"></i>Impor<input accept=".txt,.csv" id="id-file" type="file"/></label></div>
+<small id="id-status" role="status">Satu NPWP untuk setiap tarikan.</small></div>
+<div class="field"><label for="officer">Nama penarik</label><input autocomplete="off" id="officer" placeholder="Nama untuk berita acara"/></div><div class="field"><label for="role">Peran</label><select id="role"><option value="pemeriksa">Pemeriksa (SP2)</option><option value="ar">Account Representative</option><option value="penelaah">Penelaah / supervisor</option><option value="lain">Lainnya</option></select></div>
+<div class="field"><label for="basis">Dasar penugasan</label><select id="basis"><option value="SP2">SP2 / pemeriksaan</option><option value="SP2DK">SP2DK / pengawasan</option><option value="ST">Surat tugas</option><option value="ND">Nota dinas</option><option value="RUTIN">Penelaahan rutin</option><option value="LAIN">Lainnya</option></select></div>
+<div class="extra"><button class="text-button" id="more" aria-controls="extra" aria-expanded="false"><i data-icon="Plus" data-size="17" aria-hidden="true"></i>Detail penugasan <span>(opsional)</span></button></div>
+<div id="extra" class="fields wide" hidden><div class="field"><label for="nip">NIP</label><input autocomplete="off" id="nip"/></div><div class="field"><label for="date">Tanggal surat</label><input id="date" type="date"/></div><div class="field"><label for="letter">Nomor surat atau alasan penelaahan</label><input autocomplete="off" id="letter" placeholder="Nomor surat atau alasan penelaahan"/></div></div>
+</div></section><section class="panel scope" id="data-yang-ditarik" hidden>
+<div class="fields range"><div class="field"><label for="month-start">Dari masa pajak</label><div class="calendar"><i data-icon="CalendarDays" data-size="17" aria-hidden="true"></i><select id="month-start"></select><select id="year-start" aria-label="Dari tahun"></select></div></div><div class="field"><label for="month-end">Sampai masa pajak</label><div class="calendar"><i data-icon="CalendarDays" data-size="17" aria-hidden="true"></i><select id="month-end"></select><select id="year-end" aria-label="Sampai tahun"></select></div></div></div>
+<p class="hint" id="period-info"></p>
+<div class="separate"><div class="select-all"><h3>Jenis SPT <small id="form-count"></small></h3><button data-select="forms" class="text-button">Pilih semua</button></div>
+<div class="chips" id="forms"></div></div>
+<div class="separate"><div class="select-all"><h3>Sumber data <small id="source-count"></small></h3><button data-select="sources" class="text-button">Pilih semua</button></div>
+<div id="sources"></div><div hidden id="ledger-options"><label class="check"><input aria-describedby="ledger-help" id="ledger-cancel" type="checkbox"/>Sertakan transaksi buku besar yang dibatalkan</label>
+<p class="hint" id="ledger-help">Pilihan ini berlaku untuk transaksi yang tersedia pada sumber. Baris dengan status pembatalan yang belum diketahui tetap disimpan. Total pembanding mengikuti filter pada sumbernya.</p></div></div>
+</section><section id="cara-menarik" hidden class="panel method">
+<div class="mode-row"><i data-icon="MonitorCheck" data-size="22" aria-hidden="true"></i><div><b>Tarik dari beranda Coretax</b><p>Login di profil browser yang sama. Pilih Mulai tarik pada tahap Konfirmasi agar beranda tetap terbuka.</p></div></div>
+<label class="check"><input checked id="dedupe" type="checkbox"/>Lewati salinan identik dalam tarikan ini.</label>
+<details id="manual-sources" open><summary>Tambahkan tabel atau berkas sendiri (opsional)</summary><p class="hint">Gunakan pilihan ini jika Anda ingin menyertakan tabel tambahan atau ekspor JSON/CSV.</p>
+<div class="double"><label>Sumber yang ditambahkan<select id="source"></select></label><label hidden id="spt-field">Jenis SPT sumber<select id="spt"></select></label></div>
+<p class="hint" hidden id="list-types-hint">Penarik membaca jenis SPT dari setiap baris daftar. Pilih jenis yang diperlukan pada bagian Data yang ditarik. Bila semua jenis dipilih, baris dengan jenis yang belum dikenali tetap disimpan sesuai sumber.</p>
+<label class="check" hidden id="undated-field"><input id="undated-general" type="checkbox"/>Sumber tabel umum ini tidak mencantumkan masa pajak.</label>
+<label class="check"><input aria-describedby="scope-help" id="scope-ok" type="checkbox"/>Saya sudah mencocokkan WP dan keterangan masa yang tersedia pada sumber.</label>
+<p class="issue" hidden id="scope-help">Cocokkan WP dan masa pada tabel atau berkas, lalu centang kotak di atas untuk menambahkan sumber.</p>
+<div class="double"><div><h3>Tabel di tab Coretax</h3><label>Tab yang digunakan<select id="tab"></select></label><button id="list-tables">Daftar tabel di halaman</button>
+<div hidden id="table-pick"><label>Tabel yang terlihat<select id="table"></select></label><button id="add-table">Tambahkan tabel</button>
+<details hidden id="pagination-options"><summary>Ambil beberapa halaman</summary><p class="hint">Pada daftar SPT Dilaporkan, penarik mencocokkan WP di panel Coretax dan menyimpan indeks lintas masa. Tabel lain memerlukan NPWP pemilik pada setiap baris. Hitungan dimulai dari halaman yang terbuka.</p><label>Jumlah halaman maksimal<input id="page-limit" max="100" min="1" type="number" value="5"/></label>
+<div class="actions"><button id="collect-pages">Mulai baca halaman</button><button hidden id="pause-pages">Jeda pembacaan</button><button hidden id="stop-pages">Hentikan pembacaan</button></div><p id="page-status" role="status"></p>
+</details></div>
+</div><div><h3>Berkas ekspor</h3><label class="file">Tambahkan JSON atau CSV<input accept=".json,.csv" id="source-files" multiple type="file"/></label><p class="hint">Berkas diproses di perangkat ini. Satu berkas harus berisi data untuk satu WP dan periode terpilih.</p></div></div>
+<details id="batch"><summary>Ambil beberapa tabel dari tab yang sudah terbuka</summary>
+<p class="hint">Isi NPWP dan masa di atas, lalu pindai tab Coretax. Pilih kategori untuk setiap tabel yang diperlukan. Penarik memeriksa NPWP pada setiap baris. Untuk SPT, buku besar, dan bukti potong, penarik juga mencocokkan masa pajak.</p>
+<label>Halaman maksimal per tabel<input id="batch-page-limit" max="100" min="1" type="number" value="1"/></label><p class="hint">Isi 1 untuk mengambil halaman yang sedang terbuka. Untuk beberapa halaman, penarik menggunakan tombol halaman berikutnya di setiap tabel dan mencatat jumlah baris per halaman.</p>
+<div class="actions"><button id="batch-scan">Pindai tab Coretax</button><button disabled id="batch-add">Tambahkan tabel terpilih</button><button hidden id="batch-pause">Jeda</button><button hidden id="batch-stop">Hentikan</button></div>
+<div id="batch-rows"></div><p id="batch-status" role="status"></p>
+</details>
+</details><div id="queue"></div></section><section id="tarik-data" hidden class="panel summary">
+<div class="summary-inner"><div id="company"><span class="company-icon"><i data-icon="Building2" data-size="20" aria-hidden="true"></i></span><div><b id="company-name">NPWP sesuai penugasan</b><small id="company-id"></small></div></div>
+<dl><div><dt><i data-icon="CalendarDays" data-size="16" aria-hidden="true"></i>Periode</dt><dd id="dates"></dd></div><div><dt><i data-icon="FileText" data-size="16" aria-hidden="true"></i>Jenis SPT</dt><dd id="type-total"></dd></div><div><dt><i data-icon="Database" data-size="16" aria-hidden="true"></i>Sumber data</dt><dd id="source-total"></dd></div></dl>
+<div hidden id="preview-index-options"><p class="hint">Periode dan jenis SPT menentukan versi yang ditampilkan pada pratinjau.</p>
+<label>Halaman daftar maksimal untuk pratinjau<input id="preview-index-limit" max="100" min="1" type="number" value="100"/></label>
+<label class="check"><input aria-describedby="preview-save-hint" autocomplete="off" id="preview-save" type="checkbox"/>Simpan kemajuan pratinjau daftar SPT untuk penugasan ini di perangkat</label>
+<p class="hint" id="preview-save-hint"></p></div>
+<label class="check consent"><input id="consent" type="checkbox"/><span>Saya menarik data sesuai penugasan dan akan menjaga kerahasiaannya.</span></label>
+<div class="trigger"><button class="primary" disabled id="start-direct"><i data-icon="Play" data-size="16"></i>Mulai tarik</button><button id="preview" disabled><i data-icon="Eye" data-size="17"></i>Pratinjau WP</button></div>
+<div class="active-actions"><button hidden id="pause">Jeda</button><button class="danger" hidden id="stop">Hentikan</button></div>
+<button id="view-result" class="text-button" data-page="results" hidden>Lihat hasil &amp; paket <i data-icon="ArrowRight" data-size="16" aria-hidden="true"></i></button>
+<div class="secondary-actions"><button hidden id="pack-queue">Kemas isi antrean</button><button disabled id="start">Tarik lewat halaman Coretax</button><p class="hint" hidden id="issued-read-hint">Pilih <strong>Mulai tarik</strong> untuk membaca bukti potong yang diterbitkan WP per masa.</p></div>
+</div></section>
+<div class="step-actions"><button id="back" class="text-button"><i data-icon="ArrowLeft" data-size="17" aria-hidden="true"></i>Kembali</button><button id="reset" class="text-button"><i data-icon="RotateCcw" data-size="15" aria-hidden="true"></i>Atur ulang penugasan</button>
+<button class="primary" id="next"><span>Lanjut ke cakupan data</span><i data-icon="ArrowRight" data-size="18" aria-hidden="true"></i></button></div></div></div>
+<div class="foot-note"><span><i data-icon="ShieldCheck" data-size="16" aria-hidden="true"></i>Mode baca-saja</span><a class="analysis" href="analisis/index.html"><i data-icon="ChartNoAxesCombined" data-size="17" aria-hidden="true"></i><span>Buka Analisis</span><i data-icon="ArrowUpRight" data-size="15" aria-hidden="true"></i></a></div>
+<div id="feedback">
+<div hidden id="capture-progress">
+<p id="progress-label"></p>
+<progress aria-describedby="progress-estimate" aria-labelledby="progress-label" id="progress"></progress>
+<p class="hint" id="progress-estimate"></p>
+</div>
+<p id="status" role="status"></p>
+<div class="actions" id="preview-read-actions"></div>
+<p id="preview-read-status" role="status"></p>
+<div id="preview-box"></div>
+<div id="other-preview"></div>
+<div id="preview-recovery"></div>
+<div id="pending-jobs"></div>
+<details id="recovery-panel">
+<summary>Pulihkan antrean dari ZIP</summary>
+<p class="hint">Pilih ZIP hasil tarikan Versi 2. Periksa penugasan dan pilihan data yang tercatat di paket.</p>
+<div class="actions">
+<label class="file">Pilih ZIP hasil tarikan<input accept=".zip" id="recovery-package" type="file"/></label>
+<button disabled id="recovery-save">Simpan antrean pemulihan</button>
+</div>
+<p id="recovery-status" role="status"></p>
+</details>
+</div>
+</div>
+<div class="screen utility-page" id="page-results" hidden><div class="page-title"><div><h1>Hasil &amp; paket</h1><p>Periksa cakupan data sebelum mengunduh paket atau membukanya di Analisis.</p></div>
+<button data-page="capture" class="outline"><i data-icon="ArrowLeft" data-size="16" aria-hidden="true"></i>Penarikan</button></div><section class="panel" id="hasil-paket"><div id="results"></div></section></div>
+<div class="screen utility-page" id="page-history" hidden><div class="page-title"><div><h1>Catatan proses</h1><p>Ikuti aktivitas penarikan pada tab ini dan unduh jejak audit yang tersimpan.</p></div>
+<button data-page="capture" class="outline"><i data-icon="ArrowLeft" data-size="16" aria-hidden="true"></i>Penarikan</button></div><section class="panel"><div class="block-head"><h2><span class="badge-icon"><i data-icon="Activity" data-size="19" aria-hidden="true"></i></span>Aktivitas</h2><label class="check"><input id="problems" type="checkbox"/>Hanya masalah</label></div><ol id="log"></ol><p class="empty-log">Belum ada catatan yang sesuai.</p>
+    <div class="separate"><button id="audit">Unduh log (CSV)</button></div></section></div>
+<div class="screen utility-page" id="page-security" hidden><div class="page-title"><div><h1>Keamanan simpanan</h1><p>Pengaturan berlaku untuk simpanan pada profil browser ini.</p></div>
+<button data-page="capture" class="outline"><i data-icon="ArrowLeft" data-size="16" aria-hidden="true"></i>Penarikan</button></div>
+    <section class="panel"><div class="block-head"><h2><span class="badge-icon"><i data-icon="LockKeyhole" data-size="19" aria-hidden="true"></i></span>Perlindungan data</h2></div><p id="security"></p><div id="encryption"><div class="double"><label>Kata sandi baru (min. 10 karakter)<input autocomplete="new-password" id="new-pass" type="password"/></label><label>Ulangi kata sandi<input autocomplete="new-password" id="repeat-pass" type="password"/></label></div><button id="encrypt">Aktifkan enkripsi</button></div><button hidden id="lock">Kunci simpanan</button>
+    <div class="separate"><h3>Masa simpan</h3><div class="actions"><label class="retention">Hapus otomatis setelah (hari)<input id="retention" max="730" min="7" type="number" value="90"/></label><button id="save-retention">Simpan masa retensi</button></div></div>
+    <div class="separate"><button class="danger" id="wipe">Hapus semua data WP</button></div></section></div>
+<div class="screen utility-page" id="page-help" hidden><div class="page-title"><div><h1>Panduan</h1><p>Scraping Coretax Versi 2 · Clarity</p></div>
+<button data-page="capture" class="outline"><i data-icon="ArrowLeft" data-size="16" aria-hidden="true"></i>Penarikan</button></div><section class="panel guide-text">
+    <h2>Menarik data satu wajib pajak</h2>
+    <ol><li>Login di beranda Coretax. Pastikan nama penarik dan dasar penugasan benar. Keduanya akan tercantum di berita acara.</li>
+    <li>Masukkan satu NPWP. Pilih periode, jenis SPT, dan sumber data. Sertakan <b>Induk dan lampiran SPT</b> jika Anda memerlukan isi formulir.</li>
+    <li>Pada tahap Cara menarik, tambahkan tabel atau berkas ekspor bila diperlukan. Pilih <b>Tabel lain yang terlihat</b> untuk menyertakan tabel umum.</li>
+    <li>Periksa pilihan Anda dan centang pernyataan kerahasiaan. Gunakan <b>Mulai tarik</b> untuk membaca dari beranda. <b>Pratinjau WP</b> dan <b>Tarik lewat halaman Coretax</b> dapat berpindah halaman di tab Coretax.</li>
+    <li>Buka <b>Hasil &amp; paket</b> untuk memeriksa catatan sumber, mengunduh paket, atau membuka Analisis.</li></ol>
+    <p id="app-version"></p>
+  </section></div>
+</fieldset>
+<p aria-live="assertive" id="notice" role="alert"></p>
 </main>
 <dialog id="package-dialog"><form method="dialog"><h2>Unduh paket</h2><p>Gunakan ZIP biasa atau masukkan kata sandi untuk mengunci paket .sedotax.</p>
-  <label>Kata sandi paket (opsional)<input type="password" id="package-pass" autocomplete="new-password"></label><label>Ulangi kata sandi<input type="password" id="package-repeat" autocomplete="new-password"></label><p id="package-error" role="alert"></p>
-  <div class="actions"><button value="cancel">Batal</button><button value="ok" class="primary">Unduh</button></div></form></dialog>
+<label>Kata sandi paket (opsional)<input autocomplete="new-password" id="package-pass" type="password"/></label><label>Ulangi kata sandi<input autocomplete="new-password" id="package-repeat" type="password"/></label><p id="package-error" role="alert"></p>
+<div class="actions"><button value="cancel">Batal</button><button class="primary" value="ok">Unduh</button></div></form></dialog>
 </body></html>

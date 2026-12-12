@@ -125,6 +125,11 @@ test('installment comparison requires twelve attributable and complete ledger pe
   assert.equal(installmentComparison(fixture(),year,i).value,65);
   const [r]=objects(compare(fixture(),{},i).tables[0]);
   assert.equal(r['Selisih indikatif'],5);assert.equal(r['Koreksi berbukti'],null);
+  const noPayments=fixture(),first=noPayments.entries[0];
+  first.pages[0].Payload={Data:[],TotalRecords:0};first.cap.total=first.cap.baris=0;
+  assert.equal(installmentComparison(noPayments,year,i)?.value,0);
+  const [zero]=objects(compare(noPayments,{},i).tables[0]);
+  assert.equal(zero['Selisih indikatif'],-60);assert.equal(zero['Koreksi berbukti'],null);
   for(const change of [
     f=>f.entries.pop(),f=>f.entries[0].cap.lengkap=false,f=>f.entries[1].cap.konteks.npwp='0000000000009999',
     f=>f.forms[0].parts.get('induk').cap.konteks.npwp='0000000000009999',

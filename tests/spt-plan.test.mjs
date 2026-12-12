@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile, readdir} from 'node:fs/promises';
 import test from 'node:test';
-import {planSptDetails} from '../extension/app-spt-plan.js';
+import {matchesCompletedSptVersion,matchesInspectedSptVersion,planSptDetails} from '../extension/app-spt-plan.js';
 import {readPackage} from '../extension/archive/package.js';
 import {appendPackageEntry} from '../extension/app-package-entries.js';
 
@@ -16,6 +16,26 @@ function section(part,extra = {}) {
   return {cap:{sumber:'sptisi',lengkap:complete,konteks:{npwp:owner,bagian:part,
     spt:{recordId:'r1',jenis:'VAT_VATR',masa:'06062025',pemb:0,npwp:owner,...spt}}},pages};
 }
+
+test('a completed version is reused only while its identifiers and all complete parts still match',()=>{
+  const index=table([row('r1',{DocumentReceiptNumber:'BPE-UJI'})]);
+  const proof={recordId:'r1',receipt:'BPE-UJI',parts:['a1','induk']};
+  const doc=(parts)=>plan([index,...parts]).documents[0];
+  const ready=doc([section('induk'),section('a1')]);
+  assert.equal(matchesCompletedSptVersion(ready,proof),true);
+  assert.equal(matchesCompletedSptVersion(ready,{...proof,receipt:'BPE-BERBEDA'}),false);
+  assert.equal(matchesCompletedSptVersion(ready,{...proof,parts:['a2','induk']}),false);
+  assert.equal(matchesCompletedSptVersion(doc([section('induk'),section('a1',{complete:false})]),proof),false);
+  assert.equal(matchesCompletedSptVersion(doc([section('induk')]),proof),false);
+  const snapshot=doc([section('induk',{complete:false}),section('a1')]),inspection={...proof,rowHash:'sidik-baris'};
+  assert.equal(matchesCompletedSptVersion(snapshot,inspection),false);
+  assert.equal(matchesInspectedSptVersion(snapshot,inspection,'sidik-baris'),true);
+  assert.equal(matchesInspectedSptVersion(snapshot,inspection,'sidik-berbeda'),false);
+  assert.equal(matchesInspectedSptVersion(snapshot,inspection,undefined),false);
+  const incomplete=doc([section('induk',{complete:false}),section('a1',{complete:false})]);
+  assert.equal(matchesInspectedSptVersion(incomplete,inspection,'sidik-baris'),false);
+  assert.equal(matchesInspectedSptVersion(snapshot,{...inspection,recordId:'r2'},'sidik-baris'),false);
+});
 
 test('only a unique row in the complete submitted directory can be scheduled without a receipt',()=>{
   const visible={'Jenis Surat Pemberitahuan Pajak':'SPT Masa PPh Pasal 21/26','Masa Pajak':'Juni 2025',
@@ -32,6 +52,13 @@ test('only a unique row in the complete submitted directory can be scheduled wit
   const ambiguous={...index,page:table([visible,visible]).page,
     proof:{...index.proof,daftarPratinjau:{...index.proof.daftarPratinjau,rows:2}}};
   assert.equal(plan([ambiguous],options).documents.length,0);
+  const unification={...index,page:table([{...visible,'Jenis Surat Pemberitahuan Pajak':'SPT Masa PPh Unifikasi'}]).page};
+  assert.equal(plan([unification],options).documents[0].type,'ICT_WTR');
+  assert.equal(plan([{...unification,proof:{...unification.proof,halamanDaftar:2}}],options).documents.length,0);
+  const collectorRow={...visible,'Jenis Surat Pemberitahuan Pajak':'Masa PPN non-PKP / pemungut'};
+  const collector={...index,page:table([collectorRow]).page};
+  assert.equal(plan([collector],options).documents[0].type,'VAT_VATTRNTEVATC');
+  assert.equal(plan([{...collector,proof:{...collector.proof,daftarPratinjau:{...collector.proof.daftarPratinjau,toLast:false}}}],options).documents.length,0);
   const recordId='00000000-0000-4000-8000-000000000002';
   const captured=section('induk',{spt:{jenis:'ICT_WITR',recordId,pemb:1,dariTautanDaftar:true}});
   captured.cap.konteks.cuplikanTampilan=true;
@@ -49,13 +76,15 @@ test('plan keeps each revision and annual year while reconciling archives and na
   const visible = {'Nomor Bukti Penerimaan':'BPE-DEMO-1','Jenis Surat Pemberitahuan Pajak':'SPT Masa PPN',
     'Masa Pajak':'Juni 2025','Model SPT':'Normal'};
   const options = {types:['VAT_VATR','ICT_RCITR']};
-  const items = [table([normal,amended,fiscal,row('unknown',{ReturnSheetTypeCode:'LBT_LBTR'}),
+  const items = [table([normal,amended,fiscal,row('spop',{ReturnSheetTypeCode:'LBT_LBTR',
+    'Jenis Surat Pemberitahuan Pajak':'Surat Pemberitahuan Objek Pajak Pajak Bumi dan Bangunan'}),
+    row('unknown',{ReturnSheetTypeCode:'UNKNOWN'}),
     row('before',{TaxPeriodCode:'05052025'}),row('pph',{ReturnSheetTypeCode:'ICT_WITR'}),row('no-rev',{ReturnSheetModel:''}),
     row(null),row('foreign',{NPWP:other})]),table([normal],'sptarsip'),table([visible]),table([amended],'sptbelum')];
   const {documents,counts} = plan(items,options);
   assert.deepEqual(documents.map(d=>[d.type,d.period,d.revision]),[
     ['ICT_RCITR','2025-04/03',0],['VAT_VATR','2025-06',0],['VAT_VATR','2025-06',1]]);
-  assert.deepEqual(counts,{periods:2,versions:3,unknown:1,outside:1,excludedType:1,conflicts:1,duplicateRows:2,
+  assert.deepEqual(counts,{periods:2,versions:3,unknown:1,outside:1,excludedType:2,conflicts:1,duplicateRows:2,
     missing:2,readyParts:0,pendingParts:3,retryParts:0,drafts:1,failedIndexPages:0,unmatchedParts:0});
   assert.deepEqual(plan(items.toReversed(),options),{documents,counts});
   const fromTable = plan([table([visible])]).documents[0];
@@ -63,6 +92,32 @@ test('plan keeps each revision and annual year while reconciling archives and na
   assert.equal(fromTable.parts[0].key,documents[1].parts[0].key);
   assert.equal(fromTable.receipt,'BPE-DEMO-1');
   assert.equal(fromTable.recordId,null);
+});
+
+test('corporate returns can be reconciled by a receipt proven on the read-only form',()=>{
+  const visible=year=>({'Jenis SPT':'SPT PPh Badan Rupiah','Tahun Pajak':String(year),
+    'Model SPT':'Normal','Nomor Bukti Penerimaan':'-'});
+  const record='00000000-0000-4000-8000-000000000002';
+  const captured=(year,nomor,recordId='')=>{
+    const entry=section('induk',{spt:{jenis:'ICT_RCITR',masa:String(year),recordId,nomor,dariTautanDaftar:true}});
+    entry.cap.konteks.cuplikanTampilan=true;
+    return entry;
+  };
+  const range={from:{y:2024,m:1},to:{y:2025,m:12}};
+  const list=table([visible(2024),visible(2025)]);
+  const bpe=captured(2024,'BPE-UJI-2024');
+  const withRecord=captured(2025,'BPE-UJI-2025',record);
+  const verified=plan([list,bpe,withRecord],{period:range});
+  assert.deepEqual(verified.documents.map(d=>[d.period,d.recordId,d.receipt,d.parts[0].status]),[
+    ['2024',null,'BPE-UJI-2024','ready'],['2025',record,'BPE-UJI-2025','ready']]);
+  assert.equal(plan([list,bpe,captured(2024,'BPE-UJI-BERBEDA')],{period:range}).counts.conflicts,1);
+  assert.equal(plan([list,bpe,captured(2025,'BPE-UJI-2024')],{period:range}).counts.conflicts,2);
+  assert.equal(plan([list,bpe,captured(2024,'',record)],{period:range}).counts.conflicts,1);
+  const otherRow=table([{...visible(2025),'Nomor Bukti Penerimaan':'BPE-UJI-2024'}]);
+  assert.deepEqual(plan([list,otherRow,bpe],{period:range}).documents.map(d=>d.period),['2025']);
+  const unverified=structuredClone(bpe);
+  delete unverified.cap.konteks.spt.dariTautanDaftar;
+  assert.equal(plan([list,unverified],{period:range}).documents.length,0);
 });
 
 test('recognize exact submitted-return captions and the calendar-year corporate period',()=>{

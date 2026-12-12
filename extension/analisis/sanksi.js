@@ -1,7 +1,8 @@
-import {rateForMonth} from './rate-updates.js';
+import {rateEvidenceLabel,rateForMonth} from './rate-updates.js';
 import {markEdit} from './team-work.js';
 import {worksheet} from './model.js';
-import {findingsFor,findingKey,reviewOptions} from './findings.js';
+import {findingReview,findingsFor,reviewOptions} from './findings.js';
+import {sourceText,userMessage} from './display-fields.js';
 import {box,button,card,dataTable,el,exportSheets,field,select,showDialog} from './ui.js';
 
 const law='https://pajak.go.id/id/peraturan/harmonisasi-peraturan-perpajakan';
@@ -108,7 +109,7 @@ export function simulationTables(sim){
     if(x.rate)sources.set(x.start.slice(0,7),x.rate);
     detail.push({'Jenis pajak':row.tax,'Masa akhir':row.period,Pasal:articles[row.article],'Rencana ketetapan':sim.end,
       'Mulai bunga':row.article==='increase'?null:x.start,'Bulan dikenai':x.months,'Tarif bunga (% per bulan)':x.rate?x.rate.basisPoints/100:null,
-      ...(x.rate?.source?{'Sumber tarif sesi':x.rate.decision+' · '+x.rate.source+' · '+x.rate.date}:{}),
+      ...(x.rate?.source?{'Sumber tarif sesi':rateEvidenceLabel(x.rate)}:{}),
       'Dasar bunga (Rp)':row.principal===''?null:decimal(BigInt(row.principal)*10000n),'Bunga (Rp)':decimal(x.interest),'Kenaikan 75% (Rp)':decimal(x.increase),
       'Pokok (Rp)':decimal(x.principal),'Sanksi terpilih (Rp)':decimal(x.sanction),'Pokok + sanksi (Rp)':decimal(x.total),Keterangan:x.reason||x.applied,'Rujukan pengujian':row.basis});
     for(const t of row.transfers)transfers.push({'Jenis pajak':row.tax,'Masa yang diuji':row.period,'Masa penerima':t.to,'Kompensasi tidak semestinya yang digunakan (Rp)':t.amount===''?null:decimal(BigInt(t.amount)*10000n),'Rujukan pengujian':row.basis});
@@ -134,18 +135,20 @@ function editCase(state,work,index){
   const sim=work.simulation,old=sim.cases[index];
   const row=old?structuredClone(old):{tax:'PPN',article:'interest',period:'',principal:'',transfers:[],basis:''};
   const period=textInput('month',row.period),principal=amountInput(row.principal),basis=el('textarea');
-  period.min=state.year+'-01';period.max=state.year+'-12';period.required=true;basis.value=row.basis;
+  period.min=state.year+'-01';period.max=state.year+'-12';period.required=true;basis.value=sourceText(row.basis);
   const form=el('form'),fields=box('formgrid'),creditPanel=box('stack'),amountFields=box('stack');
   const mode=select(Object.entries(articles),row.article,v=>{row.article=v;draw();},'Dasar pengenaan');
   const tax=select(taxes,row.tax,v=>{row.tax=v;if(!['PPN','PPnBM'].includes(v))row.article='interest';draw();},'Jenis pajak yang diuji');
   fields.append(tax,field('Bulan akhir masa atau tahun pajak yang diuji',period),mode);
   const eligible=findingsFor(state.pkg,state.year,work.rows).filter(r=>r.status==='berbukti'&&Number.isSafeInteger(r.amount)&&r.amount>=0&&
-    (!work.dispositions[findingKey(r)]||work.dispositions[findingKey(r)]===reviewOptions[0]));
+    findingReview(work,r,state.year)===reviewOptions[0]);
   if(eligible.length){
-    const choose=select([['','Pilih butir'],...eligible.map((r,i)=>[String(i),r.kind+' · '+r.detail])],'',i=>{
+    const choose=select([['','Pilih butir'],...eligible.map((r,i)=>[String(i),r.kind+' · '+sourceText(r.detail)])],'',i=>{
       if(i==='')return;
       const src=eligible[Number(i)];
-      principal.value=String(src.amount);basis.value=[src.source,src.detail].filter(Boolean).join(' · ');
+      principal.value=String(src.amount);
+      row.basis=[src.source,src.detail].filter(Boolean).join(' · ');
+      basis.value=sourceText(row.basis);
     },'Salin dasar bunga dari butir berbukti');
     amountFields.append(choose);
   }
@@ -179,13 +182,14 @@ function editCase(state,work,index){
   }));
   form.onsubmit=e=>{
     e.preventDefault();
-    row.period=period.value;row.principal=row.article==='increase'?'':principal.value.trim();row.basis=basis.value.trim();
+    row.period=period.value;row.principal=row.article==='increase'?'':principal.value.trim();
+    if(basis.value!==sourceText(row.basis))row.basis=basis.value.trim();
     const prepared={...row,transfers:row.article==='interest'?[]:row.transfers};
     const cases=sim.cases.slice();if(old)cases[index]=prepared;else cases.push(prepared);
     try{
       work.simulation=validateSimulation({...sim,cases},state.year);
       document.getElementById('dialog').close();state.repaint();
-    }catch(error){const status=form.querySelector('[role=alert]')||el('p');status.setAttribute('role','alert');status.textContent=error.message;form.append(status);}
+    }catch(error){const status=form.querySelector('[role=alert]')||el('p');status.setAttribute('role','alert');status.textContent=userMessage(error,'Perhitungan belum dapat ditampilkan. Periksa tanggal dan nilai yang diisi.');form.append(status);}
   };
   draw();showDialog(old?'Ubah masa simulasi':'Tambah masa simulasi',form);
 }

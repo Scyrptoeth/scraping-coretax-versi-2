@@ -1,10 +1,12 @@
 import {rowsOf,typeNames,worksheet} from './model.js';
 import {normalizeId} from '../app-data.js';
+import {completeView} from '../app-spt-snapshots.js';
 
 const sections={
   PPH2126:{l1a:'L-I A','l1b-a1':'L-I B · A1','l1b-a2':'L-I B · A2','l2-a1':'L-II · A1','l2-a2':'L-II · A2','l3-bp21':'L-III · BP21','l3-bp26':'L-III · BP26'},
   UNIFIKASI:{lamp1:'Lampiran 1','d1-bpu':'D1 · BPU','d1-bpnr':'D1 · BPNR','d2-cy':'D2 · CY','d2-sp':'D2 · setor sendiri'}
 };
+export const withholdingPartName=(type,part)=>sections[type]?.[part];
 const employeeFields={IncomeTaxWithheld:'Dipotong',IncomeTaxBorneByGovernment:'Ditanggung pemerintah',CarryForward:'Kompensasi',
   PaymentWithSP2D:'Pembayaran dengan SP2D',IncomeTaxUnderpaidOverpaid:'Kurang atau lebih bayar',IncomeTaxPaidOnAmended:'PPh dibayar pada SPT yang dibetulkan',
   IncomeTaxUnderpaidOverpaidDueToAmendment:'Kurang atau lebih bayar karena pembetulan'};
@@ -182,10 +184,54 @@ function attachments(form,wp){
       Bruto:sum('GrossIncome'),DPP:sum('TaxBase'),PPh:sum('IncomeTax'),Sumber:entry?.path??null};
   });
 }
+
+function displayedColumnTotal(rows,name){
+  let total=0;
+  for(const row of rows){
+    const amount=rupiahSnapshot(row[name]);
+    if(amount===null)return null;
+    const cents=Math.round(amount*100);
+    if(!Number.isSafeInteger(cents)||cents/100!==amount||!Number.isSafeInteger(total+cents))return null;
+    total+=cents;
+  }
+  return total/100;
+}
+
+export function completeWithholdingDisplay(form,wp,part){
+  const owner=normalizeId(wp?.npwp);
+  if(form.type!=='PPH2126'||!owner||/^0+$/.test(owner)||!own(sections.PPH2126,part))return null;
+  const entry=form.parts.get(part),context=entry?.cap?.konteks,spt=context?.spt;
+  if(!entry||!completeView(entry)||context.bagian!==part||normalizeId(context.npwp)!==owner||
+    spt?.jenis!=='ICT_WITR'||!spt.masa||spt.pemb==null||!matchesVersion(form,entry,wp)||
+    entry.path!==form.key+'/'+part+'.json'||
+    (!spt.recordId&&(!/^cuplikan-[a-f0-9]{64}$/i.test(form.id)||!String(spt.nomor??'').trim().replace(/^[-–—]+$/,''))))return null;
+  const rows=rowsOf(entry);
+  if(rows.length!==entry.cap.baris||!entry.pages.every(p=>Array.isArray(p?.Payload?.Data))||!rows.every(object))return null;
+  if(!rows.length&&(entry.pages.length!==1||entry.cap.total!==0||entry.pages[0].Payload.TotalRecords!==0||
+    entry.cap.halamanSumber[0].pencocokan.nolPadaSumber!==true))return null;
+  return {entry,rows};
+}
+
+function displayedAttachmentTotals(form,wp){
+  if(form.type!=='PPH2126')return [];
+  return Object.entries(sections.PPH2126).flatMap(([part,Bagian])=>{
+    const snapshot=completeWithholdingDisplay(form,wp,part);
+    if(!snapshot)return [];
+    const {entry,rows:raw}=snapshot;
+    const gross=displayedColumnTotal(raw,'PENGHASILAN BRUTO (Rp)'),tax=displayedColumnTotal(raw,'PAJAK PENGHASILAN (Rp)');
+    if(gross===null&&tax===null)return [];
+    const numbers=raw.map(r=>String(r['NOMOR BUKTI POTONG']??'').trim()).filter(id=>id&&!/^[-–—]+$/.test(id));
+    return [{Bagian,Kode:part,Halaman:entry.pages.length,'Baris tampilan':raw.length,'Bruto pada tampilan (Rp)':gross,
+      'PPh pada tampilan (Rp)':tax,'Baris bernomor bukti berulang':numbers.length-new Set(numbers).size,Sumber:entry.path}];
+  });
+}
+
 export function withholdingForm(form,wp){
   if(!isWithholdingForm(form))return null;
   const notes=[];
-  const result={values:[],groups:[],articles:[],attachments:attachments(form,wp),notes};
+  const displayed=displayedAttachmentTotals(form,wp);
+  if(displayed.length)notes.push('Jumlah tampilan memakai seluruh baris dari awal hingga akhir setiap lampiran. Nomor bukti yang sama dapat tercantum di beberapa lampiran.');
+  const result={values:[],groups:[],articles:[],attachments:attachments(form,wp),displayed,notes};
   const snapshot=withholdingSnapshot(form,wp);
   if(snapshot.length){
     result.snapshot=true;
@@ -234,7 +280,8 @@ export function withholdingPeriods(forms,year,wp){
 }
 export function withholdingSections(model){
   return [[model.snapshot?'Angka pada cuplikan induk':'Ringkasan induk',model.values],['Bruto dan PPh menurut lampiran pada induk',model.groups],
-    ['PPh per pasal dan rincian objek',model.articles],['Bukti pada lampiran versi ini',model.attachments]].filter(([,rows])=>rows.length);
+    ['PPh per pasal dan rincian objek',model.articles],['Bukti pada lampiran versi ini',model.attachments],
+    ['Jumlah pada tampilan lampiran',model.displayed]].filter(([,rows])=>rows.length);
 }
 export function withholdingSheetRows(model){
   return [...withholdingSections(model).flatMap(([name,items])=>[[name],...worksheet(items),[]]),...model.notes.map(n=>['Catatan',n])];

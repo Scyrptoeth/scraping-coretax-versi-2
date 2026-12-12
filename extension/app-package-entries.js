@@ -1,4 +1,5 @@
 import {forms as selectableForms, normalizeId, rowsOf, sources} from './app-data.js';
+import {submittedDirectoryProof} from './archive/submitted-directory.js';
 
 const profiles={info:'informasi-umum',pihak:'pihak-terkait',bank:'rekening-bank',flag:'flag-wp',jenispajak:'jenis-pajak',
   alamat:'alamat',klu:'klu',nomorlain:'nomor-identitas-lain',sertel:'sertifikat-elektronik',pbb:'tanah-bangunan',login:'login-terakhir',dokumen:'dokumen'};
@@ -10,12 +11,14 @@ for(const [code,label] of selectableForms) {
   for(const value of [code,label,'SPT '+label]) typeLabels.set(typeText(value),code);
 }
 typeLabels.set('spt pph badan rupiah','ICT_RCITR');
+typeLabels.set('spt tahunan pph wajib pajak orang pribadi','ICT_PITR');
 typeLabels.set('spt masa pph pasal 21/26','ICT_WITR');
 typeLabels.set('lbt_lbtr','LBT_LBTR');
 typeLabels.set('surat pemberitahuan objek pajak pajak bumi dan bangunan','LBT_LBTR');
 const listOnlyTypes=new Set(['LBT_LBTR']);
 export const isSptList=source=>Object.hasOwn(lists,source);
-export const isWithholdingKind=value=>typeof value==='string' && /^(?:BP21|BP26|BPA1|BPA2|BPCY|BPPU|BPSP|NPMP)$/.test(value);
+export const withholdingKinds=['BP21','BP26','BPA1','BPA2','BPCY','BPPU','BPSP','NPMP'];
+export const isWithholdingKind=value=>withholdingKinds.includes(value);
 
 export function listRowType(row,{includeListOnly=false}={}) {
   const matched=new Set();
@@ -40,7 +43,7 @@ export function selectSptListRows(item,types) {
   const home=item.proof?.dariBeranda;
   const homeEmpty=home?.kosongPadaSumber===true && home.rentangUtuh===true && home.filterAktif===false &&
     home.totalTampilan===0 && home.barisSumber===0 && !rows.length;
-  if(!included.length && !(item.proof?.nolPadaSumber && (item.proof.daftarPratinjau || homeEmpty) &&
+  if(!included.length && !(item.proof?.nolPadaSumber && (item.proof.daftarPratinjau || item.proof.daftarEkspor || homeEmpty) &&
       item.page?.Payload?.TotalRecords===0 && item.page?.IsSuccessful!==false && !item.page?.Errors?.length)) return null;
   const omitted=rows.length-included.length;
   const sptSelection={perJenisPadaSumber:byType,jenisBelumDikenali:unknown,barisSumber:rows.length,
@@ -174,6 +177,9 @@ export function appendPackageEntry(groups,item,wp) {
         ...(item.period===null?['Sumber tidak mencantumkan masa pajak.']:[])],asal:item.name,halamanSumber:[]},pages:[]});
   }
   const entry=groups.get(path);
+  const home=item.proof?.dariBeranda;
+  if(home?.pembacaanDihentikan===true)
+    entry.cap.catatan.push('Pembacaan dihentikan setelah '+home.jumlahHalaman+' halaman. Cakupan sumber masih sebagian.');
   entry.pages.push(item.page);
   entry.cap.baris+=item.rows;
   // A reported total may cover other pages, so adding totals would double count.
@@ -190,6 +196,13 @@ export function appendPackageEntry(groups,item,wp) {
 // Only a whole table can be certified here. Ledger slices are grouped by tax month.
 export function finishOpenTable(entry){
   const {cap,pages}=entry,observations=cap.halamanSumber;
+  const directory=submittedDirectoryProof(entry,cap.konteks?.npwp);
+  if(directory){
+    cap.lengkap=true;
+    cap.total=directory.total;
+    cap.catatan.push('Seluruh '+directory.rows+' baris pada '+directory.pages+' halaman daftar SPT terverifikasi tanpa filter.');
+    return;
+  }
   if(!Object.hasOwn(profiles,cap.sumber)||!observations?.some(h=>h.pencocokan?.pratinjauSumber?.paginasi))return;
   const total=wholeTableRows(entry);
   if(total===null){

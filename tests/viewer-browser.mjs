@@ -15,7 +15,7 @@ const server=createServer(async(req,res)=>{
     res.end(await readFile(file));
   }catch{res.writeHead(404);res.end();}
 });
-const source=(id,version,amount)=>({path:'spt/PPN/2025-03/p'+version+'_'+id+'/induk.json',cap:{sumber:'sptisi',lengkap:true},pages:[{Payload:{FormData:JSON.stringify({VATUnderOrOverPaid:{VAT:amount}})}}]});
+const source=(id,version,amount)=>({path:'spt/PPN/2025-03/p'+version+'_'+id+'/induk.json',cap:{sumber:'sptisi',lengkap:true},pages:[{Payload:{FormData:JSON.stringify({VATUnderOrOverPaid:{VAT:amount},AskedTo:'CARRY_FORWARD'})}}]});
 const content={meta:{wp:{npwp:'0000000000000007',nama:'WP Fiktif Uji'},opsi:{periode:{from:{y:2025},to:{y:2025}}}},entries:[
   source('contoh','00',100),source('contoh-P1','01',50),
   {path:'profil/informasi-umum.json',cap:{sumber:'info',label:'Informasi profil',lengkap:true},pages:[{Payload:{GeneralInformation:{Name:'WP Fiktif Uji'}}}]},
@@ -44,6 +44,14 @@ try{
   await page.getByRole('button',{name:'Cocokkan baris dan isi'}).click();
   await page.getByRole('table',{name:'Perbedaan dengan CSV',exact:true}).getByRole('cell',{name:'2025-05-02'}).waitFor();
   await page.getByRole('button',{name:'Kembali ke Muat paket'}).click();
+  await nav('Data mentah').click();
+  await page.getByRole('button',{name:'Berkas sumber',exact:true}).click();
+  await page.getByRole('button',{name:'Induk SPT · PPN · Maret 2025 · pembetulan 1',exact:true}).click();
+  const formSource=page.getByRole('table',{name:'Induk SPT · PPN · Maret 2025 · pembetulan 1',exact:true});
+  await formSource.getByRole('columnheader',{name:'Pilihan penyelesaian pada SPT'}).waitFor();
+  await formSource.getByRole('cell',{name:'Dikompensasikan ke masa berikutnya',exact:true}).waitFor();
+  assert.doesNotMatch(await formSource.innerText(),/AskedTo|CARRY_FORWARD/);
+  await nav('Muat paket').click();
   await pick(await createPackage({meta:{wp:{npwp:'0000000000000011',nama:'Tabel fiktif'}},entries:[
     {path:'tabel/panjang.json',cap:{label:'Tabel panjang',lengkap:true},pages:[{Payload:{Data:Array.from({length:1208},(_,i)=>({Urut:i+1,Isian:'baris-'+(i+1)}))}}]}]}));
   await page.getByText('Tabel fiktif',{exact:true}).first().waitFor();

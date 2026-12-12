@@ -35,6 +35,19 @@ test('unified profile recognizes native capture labels, preserves amount zero, g
   assert.equal(rows('bank')[0].BankAccountNumber,'00123');assert.equal(rows('cabang').length,1);
   assert.ok(sections.some(s=>s.id==='op-keluarga'));assert.ok(!sections.some(s=>s.id==='saham'));
 });
+test('place-of-business rows keep their source section and do not depend on native address codes',()=>{
+  const path='profil/alamat.json';
+  const location={'Jenis TKU':'Objek Pajak PBB P5L',NITKU:'0000000000000001000001'};
+  const captured=entry('alamat',path,[location]);
+  captured.pages.push({Payload:{Data:[{...location,NITKU:'0000000000000001000002'}]}});
+  captured.cap.halamanSumber=['Tempat Kegiatan Usaha/Sub Unit','Alamat'].map(bagian=>({
+    pencocokan:{dariBeranda:{bagian}}
+  }));
+  const pkg=indexPackage({manifest:{opsi:{}},entries:[captured]});
+  const sections=profileSections(pkg),rows=id=>sections.find(s=>s.id===id).rows;
+  assert.deepEqual(rows('cabang'),[{...location,'Berkas sumber':path,'Bagian sumber':'Tempat Kegiatan Usaha/Sub Unit'}]);
+  assert.equal(rows('alamat').length,2);
+});
 test('latest SPT and exact ledger reference, period and KAP anchor the payment comparison',()=>{
   const form={latest:true,id:'p1',key:'spt/x/p1',type:'PPN',period:'2025-03',version:1,meta:{}};
   const bill={AccountingTypeCode:'TaxReturn',PeriodCode:'03032025',RevenueCode:'411211',ReferenceNumber:'SPT-p1',Amount:-10,'Berkas sumber':'sumber'};

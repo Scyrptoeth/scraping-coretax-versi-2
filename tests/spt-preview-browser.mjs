@@ -81,13 +81,20 @@ async function scenario(mode){
     await ui.getByRole('button',{name:'Kemas isi antrean',exact:true}).click();await ui.getByRole('button',{name:'Unduh paket'}).first().click();
     const [download]=await Promise.all([ui.waitForEvent('download'),ui.locator('#package-dialog button[value=ok]').click()]);
     const pkg=await readPackage(await readFile(await download.path()));assert.ok(pkg.report.valid);assert.equal(pkg.manifest.wp.npwp,wp);
-    const index=pkg.entries.find(e=>e.path==='spt/daftar.json');assert.equal(index.cap.lengkap,false);
+    const index=pkg.entries.find(e=>e.path==='spt/daftar.json'),whole=['utuh','batas','kosong','ganda'].includes(mode);
+    assert.equal(index.cap.lengkap,whole);
+    if(whole)assert.equal(index.cap.total,expected.length);
+    if(mode==='kosong')assert.match(pkg.minutes,/Daftar SPT dilaporkan: Nol baris terkonfirmasi/);
     assert.deepEqual(index.pages.flatMap(p=>p.Payload.Data.map(r=>r['ID SPT'])),expected.map(r=>r.at(-1)));
     const coverage=pkg.manifest.cek.filter(x=>x.kode==='DAFTAR-SPT-PRATINJAU');
     assert.equal(coverage.length,1);assert.equal(coverage[0].tingkat,mode!=='batas' && (partial || mode==='filter')?'SEDANG':'INFO');
     if(mode==='utuh'){
       const handoff=ctx.waitForEvent('page');await ui.getByRole('button',{name:'Buka di Analisis'}).first().click();const viewer=await handoff;
-      await viewer.getByText(/1 berkas diperiksa/).first().waitFor();await viewer.locator('#navigation').getByRole('button',{name:'SPT',exact:true}).click();
+      await viewer.getByText(/1 berkas diperiksa/).first().waitFor();
+      await viewer.getByRole('button',{name:'Rincian mutu data',exact:true}).click();
+      await viewer.getByRole('table',{name:'Cakupan sumber penarikan',exact:true})
+        .getByRole('cell',{name:'Tampilan utuh · 2 halaman, 4 baris',exact:true}).waitFor();
+      await viewer.locator('#navigation').getByRole('button',{name:'SPT',exact:true}).click();
       const submitted=viewer.getByRole('table',{name:'Daftar pelaporan SPT',exact:true});
       await submitted.waitFor();
       assert.equal(await submitted.locator('tbody tr').count(),4);

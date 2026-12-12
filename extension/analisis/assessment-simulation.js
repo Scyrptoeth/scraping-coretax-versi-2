@@ -1,9 +1,10 @@
 import {monthlyAmounts} from './annual-vat.js';
 import {companyAssessment} from './assessment-company.js';
 import {companyCreditScenario} from './company-credit-scenario.js';
-import {findingFromWorkRow,findingKey} from './findings.js';
+import {findingFromWorkRow,findingReview,reviewOptions} from './findings.js';
 import {rowsOf,sptDay,worksheet} from './model.js';
 import {listedReturns,revisionProblem,sourceProblem,usesOtherCurrency} from './return-source.js';
+import {rateEvidenceLabel} from './rate-updates.js';
 import {simulate} from './sanksi.js';
 import {normalizeId} from '../app-data.js';
 
@@ -13,8 +14,8 @@ const positive=n=>Math.max(0,n);
 function activeReviews(work,year){
   return (work.rows||[]).filter(r=>{
     if(!r.kkpLine||r.review==='Terjelaskan'||r.review==='Tidak relevan'||!Number.isFinite(r.menurutPetugas))return false;
-    const finding=findingFromWorkRow(r,year),status=finding&&work.dispositions?.[findingKey(finding)];
-    return !status||status==='Dalam pengujian';
+    const finding=findingFromWorkRow(r,year);
+    return !finding||findingReview(work,finding,year)===reviewOptions[0];
   });
 }
 const sourceValue=(body,key)=>Number.isFinite(body[key]?.VAT)?body[key].VAT:null;
@@ -35,7 +36,7 @@ function taxImpact(tax,period,principal,carry,end){
   const interest=ordinary?Number(checked.interest/10000n):0;
   const increase=Number(BigInt(carry)*75n/100n),sanction=Math.max(increase,interest);
   return {interest,increase,sanction,total:principal+sanction,months:ordinary?checked.months:0,
-    rate:ordinary?checked.rate.basisPoints/100:null,note:checked.rate&&ordinary?'Tarif '+checked.rate.decision:''};
+    rate:ordinary?checked.rate.basisPoints/100:null,note:checked.rate&&ordinary?'Tarif '+rateEvidenceLabel(checked.rate):''};
 }
 
 function vatMonth(pkg,period,versions,listed,adjustments){
@@ -145,6 +146,7 @@ const companyFields=[
   ['baseCorrection','Koreksi fiskal positif pada SPT','Induk SPT dan B.7'],
   ['projectedCorrection','Proyeksi koreksi fiskal positif','B.7 · dua pembanding biaya'],
   ['declaredTax','PPh terutang pada SPT','Induk SPT'],
+  ['reviewedTax','PPh terutang hasil uji','KKP B.11'],
   ['projectedTax','Proyeksi PPh terutang jika asumsi pada catatan terpenuhi','B.7 dan induk SPT'],
   ['observedInstallments','Setoran angsuran yang tercatat','Buku besar PPh 25'],
   ['observedWithholding','Potongan PPh dalam negeri yang tercatat','Bukti potong diterima'],
@@ -219,8 +221,10 @@ export function assessmentOutput(pkg,year,work,index){
       }
       const scenario=companyCreditScenario(pkg,year,work,index,derived);
       if(scenario){
-        for(const [label,value] of [['Pokok',scenario.principal],['Bunga',scenario.interest],['Jumlah',scenario.total]])
-          comparison.push({Komponen:label+' · skenario dengan asumsi kredit','Angka dalam satuan sumber':value,Rujukan:scenario.assumption});
+        for(const [label,value,detail] of [['Pokok',scenario.principal],['Bunga',scenario.interest,scenario.interestNote],
+          ['Jumlah',scenario.total,scenario.interestNote]])
+          comparison.push({Komponen:label+' · skenario dengan asumsi kredit','Angka dalam satuan sumber':value,
+            Rujukan:[scenario.assumption,detail].filter(Boolean).join(' ')});
       }
     }
   }

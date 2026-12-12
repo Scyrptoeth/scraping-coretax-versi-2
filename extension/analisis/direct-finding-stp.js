@@ -75,7 +75,7 @@ function genericVatBalanceSource(form,debt,owner){
 }
 
 export function directStp(pkg,year,work={}){
-  const rows=[],facts=[],notes=new Set(),ledgerCache=new Map(),unconfirmed=new Map(),lists=new Map(),grouped=new Map(),observations=[];
+  const rows=[],facts=[],notes=new Set(),ledgerCache=new Map(),unconfirmed=new Map(),lists=new Map(),grouped=new Map(),observations=[],paymentChecks=[];
   const owner=normalizeId(pkg.manifest.wp?.npwp),planned=sptDay(work.simulation?.end),cutoff=sptDay(pkg.manifest.dibuat);
   const table={title:'Pelaporan, setoran, dan STP pada buku besar',columns:declaredColumns,rows};
   function register(f,source,detail,values,kind,id,extra={}){
@@ -88,7 +88,8 @@ export function directStp(pkg,year,work={}){
         ...(extra.formKey?{formKey:extra.formKey}:{}),...(extra.ledgerId?{ledgerId:extra.ledgerId}:{})});
     }
   }
-  if(!owner||/^0+$/.test(owner)||pkg.report?.valid===false)return {table,facts,notes:['Identitas atau integritas paket belum terkonfirmasi.'],observations};
+  if(!owner||/^0+$/.test(owner)||pkg.report?.valid===false)
+    return {table,facts,notes:['Identitas atau integritas paket belum terkonfirmasi.'],observations,paymentChecks};
   for(const f of pkg.forms||[]){
     if(f.year!==String(year)||!Object.hasOwn(accounts,f.type)||!/^(?:19|20)\d\d-(?:0[1-9]|1[0-2])$/.test(f.period))continue;
     const key=f.type+'/'+f.period;if(!grouped.has(key))grouped.set(key,[]);grouped.get(key).push(f);
@@ -149,16 +150,26 @@ export function directStp(pkg,year,work={}){
       }
       for(const pay of payments){
         const day=sptDay(pay.TransactionDate),applied=pay.Amount-pay.AmountLeft;
-        if(planned&&day>planned||day<=due||!applied)continue;
-        const rawDue=sptDay(pay.DueDate);
-        if(rawDue&&directBusinessDay(rawDue)!==due){notes.add(group+' · Tenggat pada setoran berbeda dari kalender umum. Periksa sebelum menghitung bunga.');continue;}
-        const interest=paymentInterest(applied,due,day),relief=directRelief(f.type,f.period,'payment',day);
+        if(!applied)continue;
+        const days=Math.max(0,(Date.parse(day)-Date.parse(due))/86400000);
+        const inSimulation=!planned||day<=planned;
+        const sourceDates=[sptDay(pay.DueDate),sptDay(pay.PaymentDueDate)].filter(Boolean);
+        if(sourceDates.some(date=>directBusinessDay(date)!==due)){
+          if(inSimulation&&days)notes.add(group+' · Tenggat pada setoran berbeda dari kalender umum. Periksa sebelum menghitung bunga.');
+          continue;
+        }
+        const relief=days?directRelief(f.type,f.period,'payment',day):'';
+        const paymentSource=[source,ledger.path+' · '+pay.RecordId].join('\n');
+        if(!cutoff||day<=cutoff)paymentChecks.push({kind:typeNames[f.type],period:f.period,account,code:'100',reference:pay.ReferenceNumber,
+          date:day,due,days,applied,relief,source:paymentSource});
+        if(!inSimulation||!days)continue;
+        const interest=paymentInterest(applied,due,day);
         if(relief){notes.add(group+' · Setoran masuk dalam rentang penghapusan sanksi. '+relief);continue;}
         const notice=recordedNotice(ledger,f,'payment',interest?.amount);
         const amount=notice.held?null:interest?.amount??null;
         const reason=notice.note||(!interest?.source?'Tarif KMK untuk awal keterlambatan belum tersedia.':'Estimasi bunga Pasal 9 ayat (2a). Untuk perbandingan, pecahan rupiah dibulatkan ke bawah per setoran.');
         const detail='Setoran dengan KAP '+account+' dan KJS 100 dilakukan pada '+day+' setelah batas '+due+'. Dasar memakai bagian pembayaran yang sudah terpakai. Cocokkan alokasi terhadap SPT. '+reason;
-        const sources=[source,ledger.path+' · '+pay.RecordId,interest?.source].filter(Boolean).join('\n');
+        const sources=[paymentSource,interest?.source].filter(Boolean).join('\n');
         register(f,sources,detail,[day,due,applied,interest?.months??null,interest?.rate??null,amount,notice.booked??null,null],
           'Setoran setelah jatuh tempo','payment/'+group+'/'+pay.RecordId,{newAmount:amount,booked:notice.booked});
       }
@@ -166,5 +177,5 @@ export function directStp(pkg,year,work={}){
   }
   for(const [type,periods] of unconfirmed)notes.add(typeNames[type]+' · Rekonsiliasi setoran kas belum dapat diselesaikan pada '+periods.length+
     ' masa. Periksa kelengkapan dan identitas buku besar pada '+periods.sort().join(', ')+'.');
-  return {table,facts,notes:[...notes],observations};
+  return {table,facts,notes:[...notes],observations,paymentChecks};
 }

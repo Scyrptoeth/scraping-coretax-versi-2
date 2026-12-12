@@ -42,7 +42,7 @@ try{
   };
   await page.goto(url);
   await page.getByRole('button',{name:'Bantuan',exact:true}).click();
-  await page.getByRole('button',{name:'Program pengujian',exact:true}).click();
+  await page.getByRole('navigation',{name:'Topik Bantuan'}).getByRole('link',{name:'Program pengujian',exact:true}).click();
   const programs=page.getByRole('table',{name:'Program pengujian',exact:true});
   const programSearch=page.getByRole('searchbox',{name:'Cari prosedur'});
   const coretaxOnly=page.getByRole('checkbox',{name:'Dapat dilakukan dengan data Coretax saja'});
@@ -55,6 +55,8 @@ try{
   const available=await programs.locator('tbody tr').count();
   assert.ok(available>0&&available<programCount);
   await programSearch.fill('faktur pembetulan');
+  await programs.getByRole('cell',{name:'PPN-FAKTUR',exact:true}).waitFor();
+  await programSearch.fill('PPN-FAKTUR');
   assert.equal(await programs.locator('tbody tr').count(),1);
   const [programFile]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Unduh hasil ke Excel'}).click()]);
   const sheetData=await readZip(await readFile(await programFile.path()));
@@ -79,7 +81,8 @@ try{
   const version=dialog.getByRole('combobox',{name:'Versi',exact:true});await version.selectOption({label:'Normal'});
   await dialog.getByRole('cell',{name:'21',exact:true}).waitFor();assert.notEqual(page.url(),link);
   await page.keyboard.press('Escape');await page.waitForURL(u=>u.hash==='#/spt');
-  assert.equal(await page.getByRole('combobox',{name:'Tahun pajak'}).inputValue(),'2024');
+  const selectedYear=page.getByRole('group',{name:'Filter tahun pajak SPT',exact:true}).getByRole('button',{pressed:true});
+  assert.match(await selectedYear.getAttribute('aria-label'),/^2024, /);
   await page.getByRole('checkbox',{name:'Versi terakhir'}).uncheck();
   await page.getByRole('checkbox',{name:'Tampilkan semua kolom'}).check();
   await page.getByRole('searchbox',{name:'Cari di tabel Daftar SPT'}).fill('00000000123');

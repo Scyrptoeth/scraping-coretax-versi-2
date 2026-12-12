@@ -42,6 +42,35 @@ test('ambiguous keys stay linked to their source rows, and identity-free rows ne
   const other=compare(grid('a',[{WithholdingSlipNumber:'00001',IncomeTax:3}]),grid('b',[{WithholdingSlipNumber:'00001',IncomeTax:4}]));
   assert.equal(other.changes[0].Dokumen,'00001');assert.equal(other.changes[0].Isian,'IncomeTax');
 });
+
+test('visible invoice columns pair across filing versions with comparable fiscal values and original column references',()=>{
+  const wp='0000000000000017',native=grid('lama',[{...a,OtherTaxBase:0,STLG:0},{...b,OtherTaxBase:1800,STLG:0}]);
+  const shown=grid('baru',[
+    {'Nomor Faktur Pajak':'FAK-B','DPP (Rp)':'2.000,00','Other Tax Base / Tax Base (Rupiah)':'1.800,00','PPN (Rupiah)':'225,00','PPnBM (Rp)':'0,00'},
+    {'Nomor Faktur Pajak':'FAK-A','DPP (Rp)':'1,000.00','DPP nilai lain (Rp)':'0,00','PPN (Rupiah)':'110,00','PPnBM (Rp)':'—'}
+  ]);
+  shown.cap.konteks={...shown.cap.konteks,npwp:wp,bagian:'a2',cuplikanTampilan:true,spt:{npwp:wp,jenis:'VAT_VATR'}};
+  shown.cap.lengkap=false;
+  shown.cap.halamanSumber=[{metode:'Tabel tampak',pencocokan:{awalTampilan:true,akhirTampilan:true,urutan:{id:'uji',halaman:1}}}];
+  const result=compare(native,shown);
+  assert.equal(result.summary['Dokumen berpasangan'],2);
+  assert.equal(result.summary['Dokumen berubah'],1);
+  assert.equal(result.summary['Nominal sebanding'],7);
+  assert.equal(result.summary['Nominal belum sebanding'],1);
+  assert.deepEqual(result.changes,[{Status:'Berubah',Dokumen:'FAK-B',Isian:'VAT',Sebelumnya:220,Sekarang:225,
+    'Sumber sebelumnya':'lama · halaman 1, baris 2 · VAT','Sumber sekarang':'baru · halaman 1, baris 1 · PPN (Rupiah)'}]);
+  assert.equal(result.totals.find(t=>t.Isian==='VAT').Selisih,5);
+  assert.equal(result.totals.find(t=>t.Isian==='OtherTaxBase').Selisih,0);
+  assert.equal(result.totals.find(t=>t.Isian==='STLG').Sekarang,null);
+  assert.ok(amendmentSheets(result,'Normal → P1').find(sheet=>sheet.name==='Perubahan').rows[1].includes(result.changes[0]['Sumber sekarang']));
+
+  shown.cap.halamanSumber[0].pencocokan.filterTampilan=true;
+  shown.pages[0].Payload.Data.pop();
+  const partial=compare(native,shown);
+  assert.equal(partial.summary['Dokumen hilang'],0);
+  assert.equal(partial.unmatched[0].Dokumen,'FAK-A');
+  assert.equal(partial.totals.find(t=>t.Isian==='VAT').Selisih,null);
+});
 test('the parent form and non-tabular sections retain field comparisons',()=>{
   const before={pages:[{Payload:{FormData:JSON.stringify({VAT:300})}}]},after={pages:[{Payload:{FormData:JSON.stringify({VAT:305})}}]};
   const result=compareSptPart('induk',before,after);assert.equal(result.kind,'fields');

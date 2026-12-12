@@ -1,10 +1,14 @@
 import {normalizeId} from '../app-data.js';
 import {inPeriod,periodOf,rangeIsValid} from '../app-spt-plan.js';
+import {completeView} from '../app-spt-snapshots.js';
+import {withholdingCoverageVerified} from '../withholding-coverage.js';
 import {confirmedAbsentPeriods,documentState,months} from './indicative-source.js';
 import {rowsOf} from './model.js';
-import {usesOtherCurrency} from './return-source.js';
+import {listedReturns,revisionProblem,sourceProblem,usesOtherCurrency} from './return-source.js';
 import {ledgerPageCountProven} from './temporary-findings-installments.js';
 import {sourceAmount} from './withholding-forms.js';
+import {displayedWithholding,isDisplayedWithholding} from './incoming-withholding.js';
+import {displayedVatPartner} from './vat-invoice.js';
 
 const slipKinds=['BP21','BP26','BPA1','BPA2','BPCY','BPPU','BPSP'];
 const text=value=>String(value??'').trim();
@@ -27,12 +31,20 @@ function vatEvidence(pkg,year,part) {
   const isBuyer=part==='a2', prefix=isBuyer?'Buyer':'Seller';
   const range=pkg.manifest?.opsi?.periode,scoped=rangeIsValid(range);
   const absent=confirmedAbsentPeriods(pkg,year,'PPN');
-  const records=[],sources=[],unknown=[];
-  let verified=0,omitted=0;
+  const forms=Map.groupBy(pkg.forms.filter(form=>form.type==='PPN'&&form.year===year),form=>form.period);
+  const listed=listedReturns(pkg,year,'VAT_VATR'),owner=usableId(pkg.manifest?.wp?.npwp);
+  const records=[],sources=[],unknown=[],displayed=[];
+  let verified=0,omitted=0,withoutStatus=0,displayedZero=0;
   for(const [i,source] of months(pkg,year,'PPN',part).entries()){
     const period=year+'-'+String(i+1).padStart(2,'0');
     if(scoped&&!inPeriod(periodOf(period,false),false,range))continue;
-    if(!source){
+    const versions=forms.get(period)||[],form=versions.find(candidate=>candidate.latest),entry=form?.parts.get(part);
+    const context=entry?.cap?.konteks,spt=context?.spt,isView=context?.cuplikanTampilan===true;
+    const native=isView?null:source;
+    const view=isView&&owner&&usableId(context.npwp||spt?.npwp)===owner&&spt?.jenis==='VAT_VATR'&&spt.pemb!=null&&
+      Boolean(spt.masa&&(spt.recordId||spt.nomor&&form.listedRow))&&
+      !revisionProblem(listed.get(period)||[],versions,form)&&!sourceProblem(pkg,form,part,entry,{allowPartial:true});
+    if(!native&&!view){
       if(absent.has(period)){
         verified++;
         if(!sources.includes('spt/daftar.json'))sources.push('spt/daftar.json');
@@ -40,19 +52,39 @@ function vatEvidence(pkg,year,part) {
       else unknown.push(period);
       continue;
     }
+    if(view){
+      sources.push(entry.path);
+      const rows=rowsOf(entry);
+      if(!rows.length&&completeView(entry)&&entry.pages.length===1&&entry.pages[0].Payload?.TotalRecords===0){verified++;displayedZero++;continue;}
+      displayed.push(period);
+      for(const [index,row] of rows.entries()){
+        const invoice=displayedVatPartner(entry,row);
+        const state=documentState({...row,InvoiceStatus:invoice?.status});
+        if(state==='omit')continue;
+        if(!invoice?.number||!invoice.base||state==='unknown'||usesOtherCurrency(row)){omitted++;continue;}
+        const id=invoice.id?.value??null,number=invoice.number.value;
+        const path=entry.path+' · baris '+(index+1)+' · '+[invoice.base.column,invoice.id?.column].filter(Boolean).join(', ');
+        if(!invoice.status)withoutStatus++;
+        records.push({id,name:invoice.name?.value??null,number,base:invoice.base.value,path,key:JSON.stringify([period,id,number])});
+      }
+      continue;
+    }
     verified++;
-    sources.push(source.path);
-    for(const row of source.rows){
+    sources.push(native.path);
+    for(const row of native.rows){
       const state=documentState(row);
       if(state==='omit')continue;
       const record=state==='active'&&transaction(row,[prefix+'Tin',prefix+'TIN','TIN','Tin'],
-        [prefix+'Name','Name'],['DocumentNumber','TaxInvoiceNumber','InvoiceRecordId','RecordId'],source.path);
+        [prefix+'Name','Name'],['DocumentNumber','TaxInvoiceNumber','InvoiceRecordId','RecordId'],native.path);
       if(record)records.push({...record,key:JSON.stringify([period,record.id,record.number])});
       else omitted++;
     }
   }
   return {records,sources,omitted,complete:verified===12,
-    coverage:verified+'/12 masa terverifikasi'+(unknown.length?' · Belum terverifikasi '+unknown.join(', '):'')};
+    coverage:verified+'/12 masa terverifikasi'+(displayed.length?' · Cuplikan tabel '+displayed.join(', '):'')+
+      (displayedZero?' · '+displayedZero+' lampiran terverifikasi nol baris':'')+
+      (unknown.length?' · Belum terverifikasi '+unknown.join(', '):'')+
+      (withoutStatus?' · '+withoutStatus+' baris tanpa status tercantum':'')};
 }
 
 function slipFile(pkg,year,owner,kind) {
@@ -71,7 +103,7 @@ function slipFile(pkg,year,owner,kind) {
 
 function slipEvidence(pkg,year) {
   const owner=usableId(pkg.manifest?.wp?.npwp),records=[],sources=[],unknown=[];
-  let verified=0,omitted=0;
+  let verified=0,omitted=0,needsReview=0;
   for(const kind of slipKinds){
     const entry=slipFile(pkg,year,owner,kind),query=entry?.cap?.payload||{};
     const rows=rowsOf(entry);
@@ -79,26 +111,37 @@ function slipEvidence(pkg,year) {
       sources.push(entry.path);
       const filtered=Boolean(query.TaxPeriod||query.WithholderTin||query.WithholdingSlipsNumber||
         query.WithholdingSlipsStatus||query.Filters?.length);
-      if(!filtered&&ledgerPageCountProven(entry,rows.length))verified++;
+      const complete=entry.cap.buktiCakupanBuktiPotong?withholdingCoverageVerified(entry,owner):ledgerPageCountProven(entry,rows.length);
+      if(!filtered&&complete)verified++;
       else unknown.push(kind);
     }else unknown.push(kind);
     for(const row of rows){
       const slipStatus=text(row.WithholdingSlipsStatus||row.Status).toUpperCase();
       const status=documentState({...row,WithholdingSlipsStatus:slipStatus});
       if(status==='omit'||['AMENDED','DELETED','DIBATALKAN'].includes(slipStatus))continue;
-      const recipients=[row.EmployeeTin,row.IncomeRecipientTin].map(text).filter(Boolean);
-      const years=[row.FiscalYear,periodOf(row.TaxPeriodCode,false)?.year].map(text).filter(Boolean);
-      const owned=recipients.length&&recipients.every(id=>usableId(id)===owner);
-      const periodMatches=years.length&&years.every(y=>y===year)&&(!row.TaxPeriodCode||periodOf(row.TaxPeriodCode,false));
       const active=status==='active'||['AMENDMENT','REPLACEMENT','PEMBETULAN'].includes(slipStatus);
-      const record=owned&&periodMatches&&active&&transaction(row,['WitholderTin','WithholderTin'],
-        ['WitholderName','WithholderName'],['WithholdingSlipsNumber','WithholdingSlipNumber'],entry.path);
+      let record;
+      if(isDisplayedWithholding(row)){
+        const displayed=displayedWithholding(row,entry,owner);
+        if(displayed?.year===year){
+          if(slipStatus&&(active||slipStatus==='AKTIF')&&displayed.base!==null&&!usesOtherCurrency(row))record=displayed;
+          else needsReview++;
+        }
+      }else{
+        const recipients=[row.EmployeeTin,row.IncomeRecipientTin].map(text).filter(Boolean);
+        const years=[row.FiscalYear,periodOf(row.TaxPeriodCode,false)?.year].map(text).filter(Boolean);
+        const owned=recipients.length&&recipients.every(id=>usableId(id)===owner);
+        const periodMatches=years.length&&years.every(y=>y===year)&&(!row.TaxPeriodCode||periodOf(row.TaxPeriodCode,false));
+        record=owned&&periodMatches&&active&&transaction(row,['WitholderTin','WithholderTin'],
+          ['WitholderName','WithholderName'],['WithholdingSlipsNumber','WithholdingSlipNumber'],entry.path);
+      }
       if(record)records.push({...record,key:JSON.stringify([kind,record.id,record.number])});
       else omitted++;
     }
   }
   return {records,sources,omitted,complete:verified===slipKinds.length,
-    coverage:verified+'/'+slipKinds.length+' jenis terverifikasi'+(unknown.length?' · Belum terverifikasi '+unknown.join(', '):'')};
+    coverage:verified+'/'+slipKinds.length+' jenis terverifikasi'+(unknown.length?' · Belum terverifikasi '+unknown.join(', '):'')+
+      (needsReview?' · '+needsReview+' baris tabel Coretax memerlukan pemeriksaan status, nilai, atau mata uang':'')};
 }
 
 function ranking(evidence) {

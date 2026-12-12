@@ -148,6 +148,27 @@ try{
     const messages=JSON.stringify(mixed.manifest.cek);
     assert.match(messages,/halaman berikutnya/i);assert.match(messages,/berubah sejak pratinjau/i);assert.match(messages,/belum ditemukan/i);
     assert.ok(!JSON.stringify(mixed.entries).includes('Perubahan yang belum ditinjau'));
+    await ui.reload();
+    await ui.getByRole('navigation',{name:'Bagian penarik data'}).getByRole('link',{name:'Hasil',exact:true}).click();
+    const latest=ui.getByRole('table',{name:'Tarikan terakhir per WP',exact:true});
+    await latest.waitFor();
+    const gap=latest.locator('details').filter({hasText:'3 dari 4 sumber tanpa berkas'});
+    assert.equal(await gap.count(),1,'The latest result must retain its source coverage after reload');
+    await gap.getByText('3 dari 4 sumber tanpa berkas',{exact:true}).click();
+    assert.deepEqual(await gap.locator('li').allTextContents(),['Rekening bank','Klasifikasi lapangan usaha','Nomor identitas lain']);
+    const [mixedViewer]=await Promise.all([ctx.waitForEvent('page'),latest.getByRole('button',{name:'Buka di Analisis',exact:true}).click()]);
+    await mixedViewer.getByText('2 berkas diperiksa.',{exact:true}).waitFor();
+    const [qualityArea,uploadArea]=await Promise.all(['Mutu data · paket aktif','Buka paket Coretax'].map(name=>
+      mixedViewer.getByRole('heading',{name,exact:true}).boundingBox()));
+    assert.ok(qualityArea.y<uploadArea.y);
+    const viewerGap=mixedViewer.locator('details').filter({hasText:'3 dari 4 sumber tanpa berkas'});
+    await viewerGap.getByText('3 dari 4 sumber tanpa berkas',{exact:true}).click();
+    assert.deepEqual(await viewerGap.locator('li').allTextContents(),['Rekening bank','Klasifikasi lapangan usaha','Nomor identitas lain']);
+    await mixedViewer.getByRole('button',{name:'Rincian mutu data',exact:true}).click();
+    const sourceStatus=mixedViewer.getByRole('table',{name:'Cakupan sumber penarikan',exact:true});
+    const absent=sourceStatus.getByRole('row').filter({hasText:'Nomor identitas lain'});
+    await absent.getByRole('cell',{name:'Belum ada berkas dalam paket',exact:true}).waitFor();
+    await mixedViewer.close();
     console.log('PASS: manual preview and automatic start share source checks; stale copies, foreign owner, changed data and unvisited pages remain visible in the package.');
     await live.close();await copy.close();
     await testOpenSourcePagination({ctx,ui,addr,wp,catalogue:catalogueRows});

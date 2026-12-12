@@ -1,4 +1,5 @@
 import {normalizeId} from '../app-data.js';
+import {ledgerTotalsVerified} from '../ledger-coverage.js';
 import {displayedLedgerAmount,ledgerAnalysisRow} from './ledger-table.js';
 import {rowsOf} from './model.js';
 import {usesOtherCurrency} from './return-source.js';
@@ -8,6 +9,13 @@ import {ledgerPageCountProven} from './temporary-findings-installments.js';
 const pathPattern=/^(bukubesar|bukubesar-total)\/((?:19|20)\d{2}-(?:0[1-9]|1[0-2]|setahun))\.json$/;
 const present=v=>v!==null&&v!==undefined&&v!=='';
 const amount=value=>{const n=sourceAmount(value);return Number.isSafeInteger(n)?n:null;};
+const components=[
+  ['Debit','Debit','Selisih debit (Rp)'],
+  ['Credit','Kredit','Selisih kredit (Rp)'],
+  ['DebitLeft','Debit Tersisa','Selisih sisa debit (Rp)'],
+  ['CreditLeft','Kredit Tersisa','Selisih sisa kredit (Rp)']
+];
+const difference=(actual,expected)=>actual===null||expected===null?null:amount(actual-expected);
 
 function requestScope(entry){
   const query=entry.cap.payload;
@@ -47,7 +55,8 @@ function evidence(entry,period,owner,failed){
 }
 
 function observed(rows,owner,aggregate,period){
-  let sum=0n;const seen=new Set();
+  const values=[0n,0n,0n,0n],seen=new Set();
+  let remaining=true;
   const [year,month]=period.split('-');
   for(const raw of rows){
     const r=ledgerAnalysisRow(raw);
@@ -59,9 +68,30 @@ function observed(rows,owner,aggregate,period){
     if(n===null||usesOtherCurrency(r)||[r.TaxpayerTIN,r.TaxpayerTin,r.TIN,r.NPWP].filter(present).some(v=>normalizeId(v)!==owner)||
       aggregate&&r.TaxpayerAggregateIdentifier&&r.TaxpayerAggregateIdentifier!==aggregate)return null;
     if(r.RecordId){if(seen.has(r.RecordId))return null;seen.add(r.RecordId);}
-    sum+=BigInt(n);
+    values[n<0?0:1]+=BigInt(n);
+    const left=amount(r.AmountLeft);
+    if(left===null||left!==0&&Math.sign(n)!==Math.sign(left))remaining=false;
+    else values[left<0?2:3]+=BigInt(left);
   }
-  return Number.isSafeInteger(Number(sum))?Number(sum):null;
+  return {balance:amount(Number(values[0]+values[1])),
+    components:values.map((value,i)=>i<2||remaining?amount(Number(value)):null)};
+}
+
+function summaryAmounts(row){
+  const native=Object.hasOwn(row,'Balance');
+  const read=(original,display)=>amount(native?row[original]:displayedLedgerAmount(row[display]));
+  return {balance:read('Balance','Saldo'),components:components.map(([original,display])=>read(original,display))};
+}
+
+export function sameLedgerSummaryAmounts(a,b){
+  if(!a||!b||usesOtherCurrency(a,b))return false;
+  const first=summaryAmounts(a),second=summaryAmounts(b);
+  return first.balance!==null&&first.balance===second.balance&&
+    first.components.every((value,i)=>value!==null&&value===second.components[i]);
+}
+
+export function ledgerComponentsMatch(row){
+  return components.every(([, ,column])=>row[column]===0);
 }
 
 export function reconcileLedgerTotals(pkg){
@@ -77,7 +107,8 @@ export function reconcileLedgerTotals(pkg){
   for(const [period,files] of [...grouped].sort(([a],[b])=>a.localeCompare(b))){
     const [detail]=files.bukubesar,[total]=files['bukubesar-total'];
     const row={'Masa atau tahun':period,'Baris rincian':null,'Jumlah rincian (Rp)':null,'Saldo pembanding (Rp)':null,
-      'Selisih (Rp)':null,'Baris total':null,Hasil:'Belum dapat dicocokkan',Cakupan:null,
+      'Selisih (Rp)':null,...Object.fromEntries(components.map(([, ,column])=>[column,null])),
+      'Baris total':null,Hasil:'Belum dapat dicocokkan',Cakupan:null,'Catatan saldo sumber':null,
       'Berkas sumber':[detail?.path,total?.path].filter(Boolean).join(' · ')};
     output.push(row);
     if(files.bukubesar.length!==1||files['bukubesar-total'].length!==1){row.Cakupan='Perlu satu berkas rincian dan satu berkas total untuk periode ini.';continue;}
@@ -88,23 +119,32 @@ export function reconcileLedgerTotals(pkg){
     }
     const records=rowsOf(detail),totals=rowsOf(total);
     const filtered=totals.filter(r=>String(r.Key||'').toLowerCase()==='filtered');
-    const chosen=filtered.length?filtered:totals.filter(r=>String(r.Key||'').toLowerCase()==='total');
+    const overall=totals.filter(r=>String(r.Key||'').toLowerCase()==='total');
+    const chosen=filtered.length?filtered:overall;
     row['Baris rincian']=records.length;
     const tabular=detail.pages.every(p=>{const v=p.Payload??p;return Array.isArray(v)||Array.isArray(v.Data)||Array.isArray(v.rows);});
-    const sum=tabular?observed(records,owner,detailId,period):null;
-    row['Jumlah rincian (Rp)']=sum;
+    const recorded=tabular?observed(records,owner,detailId,period):null;
+    row['Jumlah rincian (Rp)']=recorded?.balance??null;
     if(chosen.length!==1||usesOtherCurrency(chosen[0])){row.Cakupan='Saldo sumber untuk lingkup ini belum dapat dipilih.';continue;}
-    const balance=chosen[0];
-    const expected=amount(Object.hasOwn(balance,'Balance')?balance.Balance:displayedLedgerAmount(balance.Saldo));
-    row['Baris total']=chosen[0].Key;row['Saldo pembanding (Rp)']=expected;
+    const expected=summaryAmounts(chosen[0]),[debit,credit]=expected.components;
+    row['Baris total']=chosen[0].Key;row['Saldo pembanding (Rp)']=expected.balance;
+    if([debit,credit,expected.balance].every(v=>v!==null)&&BigInt(debit)+BigInt(credit)!==BigInt(expected.balance))
+      row['Catatan saldo sumber']='Saldo pembanding berbeda dari jumlah debit dan kredit pada baris sumber.';
     if(!sameScope(detail,total)){row.Cakupan='Filter rincian dan filter total belum dapat dipasangkan.';continue;}
-    if(sum===null||expected===null){row.Cakupan='Rincian atau saldo sumber belum memiliki angka rupiah utuh yang dapat dijumlahkan sekali per transaksi.';continue;}
-    const delta=sum-expected;
-    if(!Number.isSafeInteger(delta)){row.Cakupan='Selisih melampaui ketelitian angka yang didukung.';continue;}
+    if(recorded?.balance==null||expected.balance===null){row.Cakupan='Rincian atau saldo sumber belum memiliki angka rupiah utuh yang dapat dijumlahkan sekali per transaksi.';continue;}
+    const delta=difference(recorded.balance,expected.balance);
+    if(delta===null){row.Cakupan='Selisih melampaui ketelitian angka yang didukung.';continue;}
+    const deltas=components.map(([, ,column],i)=>row[column]=difference(recorded.components[i],expected.components[i]));
+    const mismatched=deltas.some(n=>n!==null&&n!==0);
+    if((delta!==0||mismatched)&&filtered.length===1&&overall.length===1&&sameLedgerSummaryAmounts(filtered[0],overall[0]))
+      row['Catatan saldo sumber']=[row['Catatan saldo sumber'],
+        'Kelima nilai pada baris Filtered sama dengan baris Total. Periksa masa yang aktif di sumber.'].filter(Boolean).join(' ');
     row['Selisih (Rp)']=delta;
-    const complete=ledgerPageCountProven(detail,records.length)&&b.lengkap===true&&(!present(b.halaman)||b.halaman===total.pages.length);
-    row.Hasil=delta===0?(complete?'Saldo cocok':'Saldo cuplikan cocok'):'Saldo berbeda';
-    row.Cakupan=complete?'Rincian dan total ditandai lengkap oleh sumber.':'Pembandingan hanya mencakup baris tersimpan. Periksa kelengkapan sumber.';
+    const byTotals=ledgerTotalsVerified(pkg,detail);
+    const complete=byTotals||ledgerPageCountProven(detail,records.length)&&b.lengkap===true&&(!present(b.halaman)||b.halaman===total.pages.length);
+    row.Hasil=delta!==0?'Saldo berbeda':mismatched?'Komponen saldo berbeda':complete?'Saldo cocok':'Saldo cuplikan cocok';
+    row.Cakupan=byTotals?'Akhir paginasi terverifikasi. Rincian cocok dengan total terfilter Coretax.':
+      complete?'Rincian dan total ditandai lengkap oleh sumber.':'Pembandingan hanya mencakup baris tersimpan. Periksa kelengkapan sumber.';
   }
   return output;
 }

@@ -17,6 +17,45 @@ test('each appportal type uses only the corresponding VAT annexes and latest ver
     assert.deepEqual(r.coverage.map(x=>x.Status),parts.map(()=>'Lengkap'));
   }
 });
+test('visible VAT invoices pair by the displayed document and compare labelled amounts without losing zero',()=>{
+  const number='0100000000000001';
+  for(const [type,part,raw] of [
+    ['PK','a2',{'Tax Invoice / Special Documents / Return Note / Cancellation Note - Number':number,
+      'Selling Price / Tax Base (Rupiah)':'1.234,50','Other Tax Base (Rupiah)':'400,00','VAT (Rupiah)':'0,00','STLG (Rupiah)':'999,00'}],
+    ['PM','b2',{'Nomor Faktur Pajak':number,'DPP (Rp)':'1,234.50','DPP nilai lain (Rp)':'400,00','PPN (Rp)':'0.00','PPnBM (Rp)':'999,00'}]
+  ]){
+    const original=structuredClone(raw),entry=portalEntry(part,[raw]);entry.cap.konteks.cuplikanTampilan=true;entry.cap.lengkap=false;
+    const pk=pack([entry]),opts=input([portalRow(number,'1.234,50','0')],{type});
+    const [line]=reconcileAppportal(pk,opts).details;
+    assert.deepEqual([line.Status,line['Nomor SPT'],line['DPP SPT'],line['PPN SPT']],['Cocok',number,1234.5,0]);
+    assert.equal(line['Sumber SPT'],entry.path);
+    assert.deepEqual(entry.pages[0].Payload.Data,[original]);
+    raw.TaxBase='999,00';
+    const [uncertain]=reconcileAppportal(pk,opts).details;
+    assert.equal(uncertain['DPP SPT'],null);
+    assert.equal(uncertain.Status,'Perlu diperiksa');
+  }
+});
+
+test('PIB and PEB match their visible special-document numbers and only require tax where available in the matching scope',()=>{
+  const number='00000001';
+  for(const [type,part,raw,vat] of [
+    ['PIB','b1',{'Special Document - Number':number,'Tax Base (Rupiah)':'1.234,50','VAT (Rupiah)':'0,00','STLG (Rupiah)':'40,00'},0],
+    ['PEB','a1',{'Special Document - Number':number,'Tax Base (Rupiah)':'1.234,50'},null]
+  ]){
+    const entry=portalEntry(part,[raw]);entry.cap.konteks.cuplikanTampilan=true;entry.cap.lengkap=false;
+    const opts=input([portalRow(number,'1.234,50','0')],{type});
+    const [line]=reconcileAppportal(pack([entry]),opts).details;
+    assert.deepEqual([line.Status,line['Nomor SPT'],line['DPP SPT'],line['PPN SPT']],['Cocok',number,1234.5,vat]);
+  }
+  const raw={'Nomor PIB':number,'Tax Base (Rupiah)':'1.234,50'};
+  const importer=portalEntry('b1',[raw]);importer.cap.konteks.cuplikanTampilan=true;
+  const [missing]=reconcileAppportal(pack([importer]),input([portalRow(number,'1.234,50','0')],{type:'PIB'})).details;
+  assert.equal(missing['PPN SPT'],null);
+  assert.equal(missing.Status,'Perlu diperiksa');
+  const wrongPart=portalEntry('a1',[raw]);wrongPart.cap.konteks.cuplikanTampilan=true;
+  assert.ok(reconcileAppportal(pack([wrongPart]),input([portalRow(number)],{type:'PEB'})).details.every(line=>line.Status!=='Cocok'));
+});
 test('counts and deltas separate missing amounts, repeated and missing IDs, true zero and one-sided records',()=>{
   const pk=pack([portalEntry('a2',['00','01','02','03','04'].map(n=>annexDoc(n,n==='00'?0:100,11)))]);
   const opts=input([portalRow('00','0'),portalRow('01','100','13'),portalRow('02','','11'),portalRow('03','50','6'),portalRow('03','50','5'),portalRow('05'),portalRow('')]);

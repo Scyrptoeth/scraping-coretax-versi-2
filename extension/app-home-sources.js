@@ -1,8 +1,12 @@
 import {rowsOf,sources as labels,visibleTables} from './app-data.js';
+import {appendPackageEntry,isSptList} from './app-package-entries.js';
 import {homeLedgerCode,homeLedgerMonth,planHomeCapture,scopeHomeRows} from './app-home-plan.js';
 import {ledgerCode,ledgerControls,ledgerMonthLabel,ledgerYearRanges,selectLedgerMonth} from './app-home-ledger.js';
-import {homeDigest,homeRowStamp,homeTableSections,taxRegistrationGroups} from './app-home-coverage.js';
+import {finishHomeTable,homeDigest,homeRowStamp,homeTableSections,taxRegistrationGroups,verifiedHomeTableSection} from './app-home-coverage.js';
 import {tableFits} from './app-open-sources.js';
+import {coversRows} from './app-spt-progress.js';
+import {reloadCoretaxDocument,waitForSubmitted} from './app-home-navigation.js';
+import {selectLedgerRows} from './ledger-status.js';
 
 const coretax='https://coretax.intranet.pajak.go.id';
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -13,11 +17,15 @@ function sourceMessage(error){
   if(/network error|failed to fetch|ERR_CONNECTION|ERR_INTERNET/i.test(message))return 'Sambungan ke Coretax terputus saat membaca sumber ini.';
   return message||'Bagian ini belum dapat dibaca.';
 }
+const addressPageNames={
+  address:['Alamat','Alamat Wajib Pajak'],
+  'place-of-business-activity':['Tempat Kegiatan Usaha/Sub Unit','Tempat Kegiatan Usaha']
+};
 const names={
   info:['Informasi Umum Wajib Pajak','Informasi Umum','Profil Wajib Pajak','Umum'],
   pihak:['Pihak Terkait'],bank:['Rekening Bank Wajib Pajak','Rekening Bank'],
   flag:['Penanda Wajib Pajak','Penanda WP'],jenispajak:['Jenis Pajak','Registrasi Jenis Pajak'],
-  alamat:['Alamat Wajib Pajak','Alamat','Tempat Kegiatan Usaha/Sub Unit','Tempat Kegiatan Usaha'],klu:['Klasifikasi Lapangan Usaha','Klasifikasi Lapangan Usaha (KLU)','KLU'],
+  alamat:Object.values(addressPageNames).flat(),klu:['Klasifikasi Lapangan Usaha','Klasifikasi Lapangan Usaha (KLU)','KLU'],
   nomorlain:['Nomor Identitas Lain','Nomor Identifikasi Eksternal'],sertel:['Sertifikat Elektronik'],pbb:['Objek Pajak Bumi dan Bangunan','Objek Pajak PBB P5L'],
   login:['Login Terakhir','Umum'],dokumen:['Dokumen Wajib Pajak','Daftar Dokumen','Dokumen'],
   bb:['Buku Besar Wajib Pajak','Buku Besar','General Ledger'],bbtotal:['Total Pembanding Buku Besar'],bbsaldo:['Saldo Seluruh Periode'],
@@ -32,7 +40,7 @@ const sourceRoute={
   sptarsip:['returnsheets','archieved-returnsheets'],sptbelum:['returnsheets','not-submitted-returnsheets']
 };
 const profileRoutes={
-  alamat:['address','place-of-business-activity'],pihak:['related-parties'],klu:['economic-code'],
+  alamat:Object.keys(addressPageNames),pihak:['related-parties'],klu:['economic-code'],
   pbb:['land-and-building-tax-objects'],nomorlain:['external-identification-number'],dokumen:['documents'],jenispajak:['tax-types']
 };
 const titles=source=>[labels[source],...(names[source]||[])].map(text);
@@ -53,7 +61,15 @@ export function profileDestinations(source,links,profileUrl){
   });
 }
 
-export function linkedSource(source,links,submittedUrl){
+function matchSourceAddress(address,id,route){
+  let url;
+  try{url=new URL(address);}catch{return null;}
+  if(url.origin!==coretax||url.username||url.password||url.search||url.hash)return null;
+  const parts=url.pathname.split('/').filter(Boolean);
+  return parts.length===4&&parts[0]===route[0]&&parts[1]==='id-ID'&&parts[2]===route[1]&&parts[3]===id?url.href:null;
+}
+
+export function linkedSource(source,links,submittedUrl,draftUrl){
   const base=new URL(submittedUrl),id=base.pathname.split('/').filter(Boolean).at(-1);
   if(base.origin!==coretax||!/^\/returnsheets\/id-ID\/submitted-returnsheets\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\/?$/i.test(base.pathname))return null;
   const group=profileSources.includes(source)?'info':ledgerSources.includes(source)?'bb':source;
@@ -61,13 +77,10 @@ export function linkedSource(source,links,submittedUrl){
   if(!route)return null;
   for(const link of links){
     if(!titles(group).includes(text(link.label)))continue;
-    let u;try{u=new URL(link.url);}catch{continue;}
-    if(u.origin!==coretax||u.username||u.password||u.search||u.hash)continue;
-    const parts=u.pathname.split('/').filter(Boolean);
-    if(parts.length!==4||parts[1]!=='id-ID'||parts[3]!==id)continue;
-    if(parts[0]!==route[0]||parts[2]!==route[1])continue;
-    found.add(u.href);
+    const url=matchSourceAddress(link.url,id,route);
+    if(url)found.add(url);
   }
+  if(!found.size&&source==='sptbelum'&&draftUrl)return matchSourceAddress(draftUrl,id,route);
   return found.size===1?[...found][0]:null;
 }
 
@@ -86,11 +99,16 @@ export function sourceScreen({url,names,select=false,profile=false,login=false})
   };
   const ledger=/^\/accounting\/id-ID\/balancesheet\/[a-f\d-]+\/?$/i.test(location.pathname);
   const searches=ledger?all(document,'button#submit').filter(el=>label(el)==='cari'&&!el.disabled):[];
-  const controls=all(document,'[role=tab]').filter(el=>names.includes(label(el)) && !el.matches(':disabled,[aria-disabled=true],a[href]:not([href^="#"])'));
+  const declared=[...document.querySelectorAll('[role=tab]')].filter(el=>
+    (names.includes(label(el))||names.includes(normalized(el.textContent)))&&!el.matches('a[href]:not([href^="#"])'));
+  const controls=declared.filter(visible),control=controls.length===1?controls[0]:null;
+  const active=control?.getAttribute('aria-selected')==='true';
   for(const card of all(document,'shared-left-menu p.ct-title-white'))addOwner(card.innerText);
-  if(select && controls.length===1 && controls[0].getAttribute('aria-selected')!=='true'){
-    controls[0].click();return {selected:true};
+  if(select&&control&&!active&&!control.matches(':disabled,[aria-disabled=true]')){
+    control.click();return {selected:true};
   }
+  const panelId=active?control.getAttribute('aria-controls')?.trim()||'':'';
+  const panel=panelId?document.getElementById(panelId):null;
   const values=new Map();
   function add(name,value){
     const k=normalized(name).replace(/\s*:\s*$/,''),v=String(value??'').trim();
@@ -119,7 +137,8 @@ export function sourceScreen({url,names,select=false,profile=false,login=false})
     const headings=host&&all(host,'table,[role=table],[role=grid]').length===1?
       all(host,'h1,h2,h3,h4,h5,[role=heading],legend').map(el=>label(el)):[];
     const group=t.closest('reg-tax-type-grid ui-grid')?.previousElementSibling;
-    return {index,names:[normalized(heading),...headings].filter(Boolean),statusGroup:visible(group)?group.innerText.trim():''};
+    return {index,id:t.id,inActivePanel:Boolean(panel?.contains(t)),names:[normalized(heading),...headings].filter(Boolean),
+      statusGroup:visible(group)?group.innerText.trim():''};
   });
   for(const grid of all(document,'.grid.ct-center-label')){
     const caption=grid.querySelector(':scope > .col-4 .ct-label'),content=grid.querySelector(':scope > .col-8');
@@ -136,7 +155,7 @@ export function sourceScreen({url,names,select=false,profile=false,login=false})
   }
   const externalFilter=all(document,'input[type=search],[role=search] input,input[aria-label*="filter" i],input[aria-label*="cari" i],input[placeholder*="cari" i]')
     .some(el=>el.value?.trim()&&!el.closest('table,[role=grid],[role=table],header,aside,nav,shared-left-menu,.p-paginator,.p-dropdown-panel'));
-  return {tables,owners:[...owners],form,links,externalFilter,canSearch:searches.length===1,hasTab:controls.length===1,active:controls.length===1&&controls[0].getAttribute('aria-selected')==='true'};
+  return {tables,owners:[...owners],form,links,externalFilter,canSearch:searches.length===1,hasTab:declared.length>0,active,panelId};
 }
 
 function fits(source,columns){
@@ -156,13 +175,16 @@ function fits(source,columns){
   return false;
 }
 
-function selectTable(source,list,screen,child=false){
-  const candidates=list.filter(t=>fits(source,t.labels));
-  const named=candidates.filter(t=>[text(t.title),...(screen.tables.find(s=>s.index===t.index)?.names||[])].some(name=>titles(source).includes(name)));
-  if(named.length===1)return named[0];
+function selectTable(source,list,screen,child,requestedNames,otherNames){
+  const candidates=list.filter(t=>fits(source,t.labels)&&(!screen.panelId||
+    screen.tables.some(s=>s.inActivePanel&&(t.tableId?s.id===t.tableId:s.index===t.index))))
+    .map(table=>({table,names:[text(table.title),...(screen.tables.find(s=>s.index===table.index)?.names||[])]}))
+    .filter(candidate=>!candidate.names.some(name=>otherNames.includes(name)));
+  const named=candidates.filter(candidate=>candidate.names.some(name=>requestedNames.includes(name)));
+  if(named.length===1)return named[0].table;
   // An unnamed table can be recognised by its columns on a dedicated page or active tab.
   const dedicated=child||['sptbelum','sptarsip'].includes(source)||screen.active;
-  return !named.length && dedicated && candidates.length===1?candidates[0]:null;
+  return !named.length && dedicated && candidates.length===1?candidates[0].table:null;
 }
 
 export function homeGroupUpdate(previous,rows,proof){
@@ -172,30 +194,68 @@ export function homeGroupUpdate(previous,rows,proof){
   const samePrefix=rows.slice(0,Math.min(oldRows.length,rows.length)).every((row,i)=>key(row)===key(oldRows[i]));
   const old=previous.at(-1).proof,prior=old.dariBeranda,current=proof.dariBeranda;
   const sameFilter=prior.filterAktif===current.filterAktif&&prior.transaksiDibatalkan===current.transaksiDibatalkan&&prior.filterLain===current.filterLain;
+  const sameLedgerScope=current.kodeMasa===prior.kodeMasa&&['Yes','No'].includes(current.transaksiDibatalkan)&&
+    current.transaksiDibatalkan===prior.transaksiDibatalkan&&current.filterLain===false&&prior.filterLain===false&&
+    prior.kosongPadaSumber===current.kosongPadaSumber;
+  const incompleteLedger=!prior.rentangUtuh||!prior.buktiTabel||prior.barisSumber>oldRows.length||old.morePagesAvailable;
+  // The period filter itself can change the displayed filter marker. A newly
+  // verified full read can replace an old subset in any row order.
+  if(sameLedgerScope&&incompleteLedger&&current.buktiTabel?.sumber==='bb'&&current.rentangUtuh&&current.lingkupMasaTerkonfirmasi&&
+    proof.morePagesAvailable===false&&current.barisSumber===rows.length&&current.totalTampilan===rows.length&&
+    current.barisMasaBelumDikonfirmasi===0&&current.masaTidakDikenali===0&&current.diLuarPeriode===0&&
+    rows.length>=oldRows.length&&coversRows([oldRows],[rows]))return 'replace';
   if(!samePrefix||!sameFilter||prior.kosongPadaSumber!==current.kosongPadaSumber)return 'conflict';
   if(rows.length<oldRows.length||prior.rentangUtuh&&!current.rentangUtuh)return 'keep';
   if(rows.length>oldRows.length)return prior.rentangUtuh?'conflict':'replace';
   return !prior.rentangUtuh&&current.rentangUtuh||old.morePagesAvailable&&!proof.morePagesAvailable||
-    !prior.buktiTabel&&current.buktiTabel&&current.rentangUtuh?'replace':'keep';
+    !prior.buktiTabel&&current.buktiTabel&&current.rentangUtuh||!prior.buktiRingkasan&&current.buktiRingkasan?'replace':'keep';
 }
 
-async function readSourceView({ext,run,id,url,source,wp,child,statusGroup,requestedMonth,readScreen,checkpoint,pageLimit}){
-  const args={url,names:titles(source),profile:source==='info',login:source==='login'};
+async function storedHomeTableComplete(source,entries,wp,ownerContext){
+  if(isSptList(source)||!homeTableSections(source).length||!entries.length||
+    entries.some(entry=>entry.proof?.dariBeranda?.buktiTabel?.konteksWp!==ownerContext))return false;
+  const grouped=new Map();
+  for(const item of entries)appendPackageEntry(grouped,item,wp);
+  if(grouped.size!==1)return false;
+  const [entry]=grouped.values();
+  await finishHomeTable(entry);
+  return entry.cap.lengkap===true;
+}
+
+async function storedLedgerComplete(items,{wp,ownerContext,source,code,includeCancelled},detail){
+  const matches=items.filter(item=>item.source===source&&item.proof?.dariBeranda?.kodeMasa===code);
+  if(matches.length!==1)return null;
+  const [item]=matches,home=item.proof.dariBeranda;
+  const scope=source==='bb'?home.buktiTabel:home.buktiRingkasan;
+  if(scope?.konteksWp!==ownerContext)return null;
+  const entry=appendPackageEntry(new Map(),selectLedgerRows(item,includeCancelled),wp);
+  await finishHomeTable(entry,detail);
+  return entry.cap.lengkap===true?entry:null;
+}
+
+async function readSourceView({run,id,url,source,wp,child,statusGroup,requestedMonth,ledgerScope,readScreen,checkpoint,pageLimit,onProgress,keepPartialOnStop,requireOwner=false}){
+  const route=child&&source==='alamat'?new URL(url).pathname.split('/').filter(Boolean).at(-2):null;
+  const addressPage=Object.hasOwn(addressPageNames,route)?addressPageNames[route]:null;
+  const requestedNames=addressPage?addressPage.map(text):titles(source);
+  const otherNames=addressPage?Object.values(addressPageNames).filter(group=>group!==addressPage).flat().map(text):[];
+  const args={url,names:requestedNames,profile:source==='info',login:source==='login'};
   const screen=()=>readScreen(id,args);
   let view,table,activated=false;
   for(let attempt=0;attempt<36;attempt++){
     try{view=await screen();}catch(error){if(error.code)throw error;view=null;}
-    if(view){
-      const tables=await run(id,visibleTables,null);
-      const candidates=statusGroup?tables.filter(t=>text(view.tables.find(v=>v.index===t.index)?.statusGroup)===text(statusGroup)):tables;
-      table=selectTable(source,candidates,view,child);
-      if(table || view.form&&view.owners.includes(wp))break;
+    if(view&&(!requireOwner||view.owners.includes(wp))){
+      if(!view.hasTab||view.active||child){
+        const tables=await run(id,visibleTables,null);
+        const candidates=statusGroup?tables.filter(t=>text(view.tables.find(v=>v.index===t.index)?.statusGroup)===text(statusGroup)):tables;
+        table=selectTable(source,candidates,view,child,requestedNames,otherNames);
+        if(table || view.form&&view.owners.includes(wp))break;
+      }
       if(view.hasTab&&!view.active&&!activated){await run(id,sourceScreen,{...args,select:true});activated=true;}
-      if(attempt>=10&&!activated&&(await ext.tabs.get(id)).status==='complete')break;
     }
     await wait(160);
   }
   if(!table){
+    if(requireOwner&&!view?.owners.includes(wp))throw Error('NPWP pada halaman sumber belum tampil untuk diperiksa.');
     if(!view?.form||!view.owners.includes(wp))return null;
     let previous=JSON.stringify(view.form);
     for(let attempt=0;attempt<12;attempt++){
@@ -208,19 +268,29 @@ async function readSourceView({ext,run,id,url,source,wp,child,statusGroup,reques
     }
     throw Error('Isian profil belum stabil saat sedang dibaca.');
   }
+  const onActiveTab=view.active&&!child;
   const scopedScreen=async()=>{
     const current=await screen();
+    if(requireOwner&&!current?.owners.includes(wp))throw Error('Identitas WP pada halaman sumber belum dapat dipastikan.');
+    if(!child&&current&&current.hasTab!==view.hasTab)throw Error('Bagian profil berubah saat tabel dibaca.');
+    if(onActiveTab&&(!current?.active||current.panelId!==view.panelId||current.panelId&&
+      !current.tables.some(t=>t.inActivePanel&&(table.tableId?t.id===table.tableId:t.index===table.index))))
+      throw Error('Bagian profil yang aktif berubah saat tabel dibaca.');
     if(current&&current.externalFilter!==view.externalFilter)throw Error('Filter pada halaman sumber berubah saat tabel dibaca.');
     if(statusGroup&&text(current?.tables.find(t=>t.index===table.index)?.statusGroup)!==text(statusGroup))
       throw Error('Kelompok pendaftaran jenis pajak berubah saat tabel dibaca.');
     if(requestedMonth){
       const state=await run(id,ledgerControls,{url,wp,action:'state',label:ledgerMonthLabel(requestedMonth)});
       if(!state?.selected||state.identityError)throw Object.assign(Error('WP atau masa buku besar berubah saat membaca tabel.'),{code:'SCOPE'});
+      if(state.cancelled!==ledgerScope?.cancelled||state.otherFilters!==ledgerScope?.filterLain)
+        throw Object.assign(Error('Filter buku besar berubah saat membaca tabel.'),{code:'SCOPE'});
     }
     return current;
   };
-  const certify=homeTableSections(source).length>0 && (child||['sptarsip','sptbelum'].includes(source)||source==='flag'&&view.active);
-  const read=await readSourcePages({run,id,table,url,screen:scopedScreen,checkpoint,pageLimit,certify});
+  const certify=source==='bb'&&ledgerScope?.refreshed ||
+    homeTableSections(source).length>0 && (child||onActiveTab||['sptarsip','sptbelum'].includes(source));
+  const scopedTable=onActiveTab&&view.panelId?{...table,panelId:view.panelId}:table;
+  const read=await readSourcePages({run,id,table:scopedTable,url,screen:scopedScreen,checkpoint,pageLimit,certify,onProgress,keepPartialOnStop});
   read.columns=table.labels;
   if(view.externalFilter){
     read.filtered=true;
@@ -230,22 +300,39 @@ async function readSourceView({ext,run,id,url,source,wp,child,statusGroup,reques
   return read;
 }
 
-export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sources,types,items=[],checkpoint=async()=>{},enqueue,replace,pageLimit=Infinity,includeCancelled=false}){
-  const result={added:[],skipped:[],missing:[],issues:[]};
+export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sources,types,items=[],checkpoint=async()=>{},stopCheckpoint,enqueue,replace,pageLimit=Infinity,includeCancelled=false,reuseTab=false,draftUrl,reuseComplete=false,onSource=()=>{},onProgress=()=>{}}){
+  const result={added:[],skipped:[],missing:[],issues:[],reused:[],reusedSections:[],reusedLedger:[],retryNeeded:false,retrySources:[]};
   if(origin!==coretax)throw Error('Alamat Coretax untuk penarikan tidak cocok.');
   const wanted=sources.filter(s=>names[s]);
   if(!wanted.length)return result;
-  const run=async(id,func,arg)=>(await ext.scripting.executeScript({target:{tabId:id},func,args:[arg]}))[0]?.result;
+  const waitForSummary=wanted.includes('bbtotal');
+  const run=async(id,func,arg)=>(await ext.scripting.executeScript({target:{tabId:id},func,args:[arg],injectImmediately:true}))[0]?.result;
   const submitted=(await ext.tabs.get(tabId)).url;
   const panel=await run(tabId,visibleTables,{homeLinks:true,url:submitted,wp});
   if(panel?.wp!==wp)throw Object.assign(Error('Panel WP pada daftar SPT berubah sebelum membuka sumber.'),{code:'IDENTITY'});
   const ownerContext=await homeDigest([panel.wp,new URL(submitted).pathname]);
   const opened=new Map(),ledgerTabs=new Map(),monthlyTotals=new Map(),ledgerRanges=new Map();
-  function issue(source,reason){
+  let workingUrl=submitted, previousUrl=submitted;
+  function issue(source,reason,retry=true){
+    if(retry){
+      result.retryNeeded=true;
+      if(!result.retrySources.includes(source))result.retrySources.push(source);
+    }
     const message=labels[source]+' · '+reason;
     if(!result.issues.includes(message)){result.skipped.push({source,reason});result.issues.push(message);}
   }
   async function open(url){
+    if(reuseTab){
+      const current=await ext.tabs.get(tabId);
+      if(current.url!==workingUrl && (current.url!==previousUrl || current.pendingUrl!==workingUrl))
+        throw Object.assign(Error('Tab Coretax berpindah saat membuka sumber WP.'),{code:'SCOPE'});
+      if(workingUrl!==url){
+        await ext.tabs.update(tabId,{url});
+        previousUrl=current.url;workingUrl=url;
+        ledgerTabs.delete(tabId);searched.delete(tabId);
+      }
+      return tabId;
+    }
     if(!opened.has(url)){
       const tab=await ext.tabs.create({url,active:false});
       opened.set(url,tab.id);
@@ -314,26 +401,31 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
   }
   async function readLedgerPeriod(id,url,source,month){
     try{
-      return {id,activePeriod:await selectLedgerMonth({run,id,url,wp,month,checkpoint})};
+      return {id,activePeriod:await selectLedgerMonth({run,id,url,wp,month,checkpoint,waitForSummary})};
     }catch(error){
       if(!error.reopenPicker)throw error;
       await checkpoint();
       const current=await ext.tabs.get(id);
-      if(opened.get(url)!==id||current.url!==url)throw error;
-      await ext.tabs.remove(id);
-      opened.delete(url);
+      if((reuseTab?workingUrl!==url:opened.get(url)!==id)||current.url!==url)throw error;
+      if(reuseTab)await reloadCoretaxDocument(ext,id,url,checkpoint);
+      else{
+        await ext.tabs.remove(id);
+        opened.delete(url);
+      }
       ledgerTabs.delete(id);
       searched.delete(id);
       const next=await open(url);
       const ready=await readyLedger(next,url,source);
       if(!ready)throw error;
       if(!ready.dateCleared)issue(source,'Filter tanggal transaksi belum dapat dikosongkan. Kelengkapan buku besar belum terkonfirmasi.');
-      return {id:next,activePeriod:await selectLedgerMonth({run,id:next,url,wp,month,checkpoint})};
+      return {id:next,activePeriod:await selectLedgerMonth({run,id:next,url,wp,month,checkpoint,waitForSummary})};
     }
   }
   async function destinations(source,url){
-    const fresh=await run(tabId,visibleTables,{homeLinks:true,url:submitted,wp});
-    if(fresh?.wp!==wp||linkedSource(source,fresh.links,submitted)!==url)throw Object.assign(Error('WP atau tautan pada menu sumber berubah.'),{code:'IDENTITY'});
+    if(!reuseTab){
+      const fresh=await run(tabId,visibleTables,{homeLinks:true,url:submitted,wp});
+      if(fresh?.wp!==wp||linkedSource(source,fresh.links,submitted)!==url)throw Object.assign(Error('WP atau tautan pada menu sumber berubah.'),{code:'IDENTITY'});
+    }
     const id=await open(url);
     if(ledgerSources.includes(source)){
       const initial=await readyLedger(id,url,source);
@@ -345,7 +437,7 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
           ledgerRanges.set(url,await ledgerYearRanges({run,id,url,wp,years:plan.years,checkpoint}));
         }
         const ranges=ledgerRanges.get(url);
-        if(ranges.unconfirmed.length)issue(source,'Cakupan masa khusus belum dapat dipastikan untuk tahun '+ranges.unconfirmed.join(', ')+'.');
+        if(ranges.unconfirmed.length)issue(source,'Cakupan masa khusus belum dapat dipastikan untuk tahun '+ranges.unconfirmed.join(', ')+'.',false);
         return [...plan.months,...ranges.choices].map(month=>({url,id,month}));
       }
     }
@@ -359,7 +451,7 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
           if(children.some(link=>!link))issue(source,'Salah satu bagian '+labels[source]+' belum ditemukan dalam menu WP.');
           const targets=[];
           for(const link of children.filter(Boolean)){
-            const tab=await open(link);
+            const tab=reuseTab?tabId:await open(link);
             if(source==='jenispajak')for(const statusGroup of taxRegistrationGroups)targets.push({url:link,id:tab,child:true,statusGroup});
             else targets.push({url:link,id:tab,child:true});
           }
@@ -372,21 +464,48 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
     return [{url,id}];
   }
   const searched=new Set();
+  let interruption;
   try{
     for(const source of wanted){
+      onSource(source);
       await checkpoint();
-      if(items.some(e=>e.wp===wp&&e.period===period&&e.source===source && !e.proof?.dariBeranda)){
-        issue(source,'Antrean sudah memuat sumber ini dari pembacaan lain. Cakupan dari beranda belum diperiksa.');
+      const saved=items.filter(e=>e.wp===wp&&e.period===period&&e.source===source);
+      if(saved.some(e=>!e.proof?.dariBeranda)){
+        issue(source,'Antrean sudah memuat sumber ini dari pembacaan lain. Cakupan dari beranda belum diperiksa.',false);
         continue;
       }
-      const entryUrl=linkedSource(source,panel.links,submitted);
+      if(reuseComplete&&await storedHomeTableComplete(source,saved,wp,ownerContext)){
+        result.reused.push(source);
+        continue;
+      }
+      const reuseSections=reuseComplete&&homeTableSections(source).length>1;
+      const savedDetail=reuseComplete&&source==='bbtotal'?items.filter(item=>item.wp===wp&&item.period===period&&item.source==='bb'):[];
+      const observedDraft=source==='sptbelum'&&reuseTab?draftUrl:null;
+      const entryUrl=linkedSource(source,panel.links,submitted,observedDraft);
       if(!entryUrl){result.missing.push(source);issue(source,'Tautan untuk WP ini belum tersedia dari menu sumber.');continue;}
       try{
+       onProgress({label:labels[source]});
        for(let {id,url,child,month:requestedMonth,initial,statusGroup} of await destinations(source,entryUrl)){
         const subpage=url.split('/').filter(Boolean).at(-2);
-        const section=statusGroup||(subpage==='address'?'Alamat':subpage==='place-of-business-activity'?'Tempat Kegiatan Usaha/Sub Unit':labels[source]);
+        const section=statusGroup||(source==='alamat'&&Object.hasOwn(addressPageNames,subpage)?addressPageNames[subpage][0]:labels[source]);
         const sectionLabel=requestedMonth?ledgerMonthLabel(requestedMonth):section;
+        const label=sectionLabel===labels[source]?sectionLabel:labels[source]+' · '+sectionLabel;
         try{
+        const savedSection=reuseSections&&child?saved.filter(item=>item.proof?.dariBeranda?.bagian===section):[];
+        if(savedSection.length===1&&await verifiedHomeTableSection(savedSection[0],wp,ownerContext)){
+          result.reusedSections.push({source,section});
+          continue;
+        }
+        if(reuseComplete&&requestedMonth&&saved.length&&['bb','bbtotal'].includes(source)){
+          const scope={wp,ownerContext,source,code:ledgerCode(requestedMonth),includeCancelled};
+          const detail=savedDetail.length?await storedLedgerComplete(savedDetail,{...scope,source:'bb'}):null;
+          if(await storedLedgerComplete(saved,scope,detail)){
+            result.reusedLedger.push({source,month:requestedMonth});
+            continue;
+          }
+        }
+        onProgress({label});
+        if(reuseTab)await open(url);
         let activePeriod,totals;
         if(requestedMonth){
             const cached=source==='bbtotal'&&monthlyTotals.get(requestedMonth);
@@ -422,13 +541,16 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
           summary=overall.length===1?[overall[0],filtered[0]]:filtered;
         }
         const read=summary?{rows:summary,complete:false,notes:[],pages:1,filtered:Boolean(requestedMonth||initial?.otherFilters)}:
-          await readSourceView({ext,run,id,url,source,wp,child:child||source==='bb'&&searched.has(id),statusGroup,requestedMonth,readScreen,checkpoint,pageLimit});
+          await readSourceView({run,id,url,source,wp,child:child||source==='bb'&&searched.has(id),statusGroup,requestedMonth,
+            ledgerScope:activePeriod,readScreen,checkpoint,pageLimit,onProgress:progress=>onProgress({label,...progress}),
+            keepPartialOnStop:Boolean(reuseTab&&stopCheckpoint),requireOwner:Boolean(observedDraft&&entryUrl===observedDraft)});
         if(!read){
           result.missing.push(source);
-          issue(source,(statusGroup?statusGroup+' · ':'')+'Halaman WP terbuka, tetapi bagian dan kolom sumber belum dapat dicocokkan.');continue;
+          issue(source,(sectionLabel===labels[source]?'':sectionLabel+' · ')+'Halaman WP terbuka, tetapi bagian dan kolom sumber belum dapat dicocokkan.');continue;
         }
         const provenRows=requestedMonth&&!activePeriod?.refreshed?read.rows.filter(row=>homeLedgerCode(row)===ledgerCode(requestedMonth)):read.rows;
-        if(provenRows.length<read.rows.length)read.notes.push('Sebagian baris belum menunjukkan hasil terbaru untuk masa yang dipilih.');
+        const unconfirmedRows=read.rows.length-provenRows.length;
+        if(unconfirmedRows)read.notes.push(unconfirmedRows+' baris belum menunjukkan hasil terbaru untuk masa yang dipilih.');
         const selection=scopeHomeRows(provenRows,{source,wp,period,types,sourceWp:panel.wp,
           ...(requestedMonth?{sourceLedgerCode:ledgerCode(requestedMonth)}:{})});
         if(source==='sptarsip'){
@@ -437,12 +559,13 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
         if(['bb','bbtotal'].includes(source)&&!requestedMonth)read.notes.push('Cakupan masa khusus dan transaksi setahun pada buku besar belum terbukti.');
         if(source!=='sptarsip'&&selection.unknownPeriod)read.notes.push(selection.unknownPeriod+' baris tidak menunjukkan masa pajak yang dapat dipastikan.');
         if(source!=='sptarsip'&&selection.unknownType && types?.length && types.length<6)read.notes.push(selection.unknownType+' baris belum menunjukkan jenis SPT yang dipilih.');
-        for(const note of read.notes)issue(source,note);
-        const selectedFilter=requestedMonth&&activePeriod?.refreshed&&activePeriod.filterLain===false&&
-          activePeriod.cancelled===(includeCancelled?'Yes':'No');
+        for(const note of read.notes)issue(source,note,Boolean(read.morePagesAvailable||unconfirmedRows));
+        const selectedFilter=Boolean(requestedMonth&&activePeriod?.refreshed&&activePeriod.filterLain===false&&
+          activePeriod.cancelled===(includeCancelled?'Yes':'No'));
         const zero=read.complete&&read.total===0&&(!read.filtered||selectedFilter)&&(!requestedMonth||activePeriod?.refreshed);
         if(!selection.rows.length&&!zero){
-          if(!read.notes.length)issue(source,'Tidak ada baris yang cocok dengan pilihan pada data yang terbaca.');
+          if(read.interruption)throw read.interruption;
+          if(!read.notes.length)issue(source,'Tidak ada baris yang cocok dengan pilihan pada data yang terbaca.',false);
           continue;
         }
         const groups=new Map();
@@ -459,10 +582,16 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
             return entry.wp===wp&&entry.source===source&&entry.period===period&&prior?.bagian===section&&prior.masa===month&&
               (prior.kodeMasa||'')===code;
           });
-          const proof={columns:read.columns||Object.keys(read.rows[0]||{}),morePagesAvailable:read.morePagesAvailable??false,
+          const columns=read.columns||Object.keys(read.rows[0]||{});
+          const summaryProof=source==='bbtotal'&&selectedFilter&&activePeriod.totalsRefreshed?
+            {versi:1,npwp:panel.wp,konteksWp:ownerContext,sidikBaris:await homeRowStamp(read.rows,columns)}:null;
+          const proof={columns,morePagesAvailable:read.morePagesAvailable??false,
             dariBeranda:{bagian:section,masa:month,...(source==='sptarsip'?{indeksLintasMasa:true}:{}),...(code?{kodeMasa:code}:{}),
               ...(read.evidence?{buktiTabel:{versi:1,npwp:panel.wp,konteksWp:ownerContext,sumber:source,halaman:read.evidence}}:{}),
+              ...(requestedMonth?{lingkupMasaTerkonfirmasi:selectedFilter,barisMasaBelumDikonfirmasi:unconfirmedRows}:{}),
+              ...(summaryProof?{buktiRingkasan:summaryProof}:{}),
               ...((activePeriod||initial)?{transaksiDibatalkan:activePeriod?.cancelled||initial?.cancelled,filterLain:activePeriod?.filterLain??initial?.otherFilters}:{}),
+              ...(read.interruption?{pembacaanDihentikan:true}:{}),
               jumlahHalaman:read.pages,barisSumber:read.rows.length,totalTampilan:read.total??null,
               rentangUtuh:read.complete,filterAktif:read.filtered,kosongPadaSumber:zero,
               diLuarPeriode:selection.outsidePeriod,jenisDilewati:selection.excludedType,
@@ -473,15 +602,17 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
           if(operation==='conflict'){
             issue(source,section+' · Isi atau filter sumber berbeda dengan yang sudah tersimpan. Hasil sebelumnya tetap ada.');continue;
           }
-          await checkpoint();
+          const check=read.interruption?()=>stopCheckpoint(true):checkpoint;
+          await check();
           const info={wp,period,source,spt:'',proof,...(month?{ledgerPeriod:month}:{})};
           if(operation==='replace'&&!replace){issue(source,section+' · Hasil tersimpan belum memuat seluruh baris yang kini terlihat.');continue;}
           try{
-            if(operation==='replace')await replace(previous,info,page,labels[source],'Dari beranda Coretax');
-            else await enqueue(info,page,labels[source],'Dari beranda Coretax');
+            if(operation==='replace')await replace(previous,info,page,labels[source],'Dari beranda Coretax',check);
+            else await enqueue(info,page,labels[source],'Dari beranda Coretax',check);
           }catch(error){throw Object.assign(error,{code:error.code||'SAVE'});}
           result.added.push({source,month,rows:rows.length});
         }
+        if(read.interruption)throw read.interruption;
         }catch(error){
           if(error.code)throw error;
           issue(source,sectionLabel+' · '+sourceMessage(error));
@@ -489,21 +620,31 @@ export async function collectHomeSources({ext,origin=coretax,tabId,wp,period,sou
        }
       }catch(error){if(error.code)throw error;issue(source,sourceMessage(error));}
     }
+  }catch(error){
+    if(!reuseTab||!stopCheckpoint||error.code!=='STOP')throw error;
+    interruption=error;
   }finally{
     for(const [url,id] of opened)try{if((await ext.tabs.get(id)).url===url)await ext.tabs.remove(id);}catch{}
   }
+  if(reuseTab && workingUrl!==submitted){
+    const check=interruption?stopCheckpoint:checkpoint;
+    try{
+      await check();await open(submitted);
+      await waitForSubmitted(ext,tabId,submitted,wp,check);
+    }catch(error){if(!interruption)throw error;}
+  }
+  if(interruption)throw interruption;
   return result;
 }
 
-export async function readSourcePages({run,id,table,url,screen,checkpoint=async()=>{},pageLimit=Infinity,certify=false}){
+export async function readSourcePages({run,id,table,url,screen,checkpoint=async()=>{},pageLimit=Infinity,certify=false,onProgress=()=>{},keepPartialOnStop=false}){
   const rows=[],notes=[],seen=new Set(),evidence=[];
-  let current,total,filter,filtered=false,complete=false,morePagesAvailable=false,pages=0;
+  let current,total,filter,interruption,filtered=false,complete=false,morePagesAvailable=false,pages=0;
   const observe=async(options={})=>{
-    if(!await screen())throw Error('Alamat sumber berubah ketika membaca tabel.');
-    const now=(await run(id,visibleTables,null))?.find(t=>t.index===table.index && t.tableId===table.tableId && t.title===table.title &&
-      JSON.stringify(t.labels)===JSON.stringify(table.labels));
-    if(!now)throw Error('Tabel atau susunan kolom sumber berubah.');
-    const data=await run(id,visibleTables,{...now,url,homeRead:options});
+    const state=await screen();
+    if(state?.loading)return state;
+    if(!state)throw Error('Alamat sumber berubah ketika membaca tabel.');
+    const data=await run(id,visibleTables,{...table,url,homeRead:options});
     if(data?.skip)throw Error(data.skip);
     return data;
   };
@@ -512,9 +653,12 @@ export async function readSourcePages({run,id,table,url,screen,checkpoint=async(
     const previousRows=previous?JSON.stringify(previous.rows):'';
     const expectedFirst=previous?.range?(direction==='first'?1:previous.range.last+1):null;
     const expectedPage=previous?.pageNumber?(direction==='first'?1:previous.pageNumber+1):null;
-    for(let attempt=0;previous?Date.now()<deadline:attempt<35;attempt++){
+    let loading,positionConflict;
+    for(let attempt=0;Date.now()<deadline;attempt++){
       await checkpoint();
       const data=await observe();
+      loading=data?.loading;
+      positionConflict=data?.positionConflict;
       if(data?.rows){
         if(!previous)return data;
         if(data.filterHash!==previous.filterHash)throw Error('Filter tabel berubah saat berpindah halaman.');
@@ -523,8 +667,13 @@ export async function readSourcePages({run,id,table,url,screen,checkpoint=async(
             (!expectedPage || data.pageNumber===expectedPage) &&
             (direction!=='first'||data.atStart))return data;
       }
+      if(!previous&&attempt>=34&&!loading&&!positionConflict)break;
+      if(previous||loading||positionConflict)
+        onProgress({pages,rows:rows.length,waitingFor:direction||'current',remainingMs:Math.max(0,deadline-Date.now())});
       await wait(140);
     }
+    if(loading)throw Error('Tabel sumber masih memuat setelah batas waktu tunggu.');
+    if(positionConflict)throw Error('Rentang halaman berbeda dengan jumlah baris pada tabel.');
     throw Error('Halaman sumber belum selesai dimuat atau halaman berikut mengulang tampilan.');
   };
   const position=data=>JSON.stringify([data.range,data.pageNumber,data.filterHash,data.atStart,data.atEnd,data.canFirst,data.canAdvance]);
@@ -535,7 +684,7 @@ export async function readSourcePages({run,id,table,url,screen,checkpoint=async(
       if(seen.has(data.stamp))throw Error('Halaman yang sama terbaca kembali.');
       const current=await observe({expect:data.stamp,...(move?{move}:{})});
       if(move?current?.moved:current?.stamp===data.stamp&&current?.explicitEmpty===data.explicitEmpty)return data;
-      if(!current?.stalePage&&!current?.loading)break;
+      if(!current?.stalePage&&!current?.loading&&!current?.positionConflict)break;
       await wait(160);
       data=await settle();
       if(position(data)!==expectedPosition)break;
@@ -565,6 +714,7 @@ export async function readSourcePages({run,id,table,url,screen,checkpoint=async(
         sidikBaris:await homeRowStamp(current.rows,table.labels)});
     }
     rows.push(...current.rows);filtered||=current.filtered;morePagesAvailable=current.canAdvance||Boolean(range&&range.last<range.total);pages++;
+    onProgress({pages,rows:rows.length,total:total??null});
     if(emptyAtStart&&!range){
       complete=true;total=0;break;
     }
@@ -575,9 +725,10 @@ export async function readSourcePages({run,id,table,url,screen,checkpoint=async(
     current=await settle(current,'next');
    }
   }catch(error){
-    if(error.code||!pages)throw error;
-    notes.push('Pembacaan berhenti setelah '+pages+' halaman. '+sourceMessage(error));
+    if(!pages||error.code&&!(keepPartialOnStop&&error.code==='STOP'))throw error;
+    if(error.code==='STOP')interruption=error;
+    else notes.push('Pembacaan berhenti setelah '+pages+' halaman. '+sourceMessage(error));
   }
   if(filtered)notes.push('Ada filter pada tabel Coretax. Hasil mengikuti filter yang sedang aktif.');
-  return {rows,pages,notes,filtered,complete,morePagesAvailable,total,...(certify?{evidence}:{})};
+  return {rows,pages,notes,filtered,complete,morePagesAvailable,total,...(certify?{evidence}:{}),...(interruption?{interruption}:{})};
 }

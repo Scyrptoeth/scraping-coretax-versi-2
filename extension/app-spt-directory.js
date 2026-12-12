@@ -1,17 +1,17 @@
 import {rowsInColumnOrder,visibleTables} from './app-data.js';
+import {sptReadWaitMs,waitForSptRead} from './app-spt-read-wait.js';
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeError=()=>Object.assign(Error('Daftar SPT awal atau WP pada daftar sudah berubah. Periksa kembali tab sumber.'),{code:'SCOPE'});
-const loadLimit = 120000;
-const loadTimeout=()=>Error('Coretax belum selesai memuat daftar SPT dalam 2 menit. Coba lagi saat sesi Coretax masih aktif.');
+const loadTimeout=()=>Object.assign(Error('Coretax belum selesai memuat daftar SPT dalam 2 menit. Coba lagi saat sesi Coretax masih aktif.'),{timedOut:true});
 
 // Keep only an index that was verified through the same table adapter used by manual capture.
 export async function sptDirectory(ext,tabId,wp,{
-  previewIndex=true,expectedUrl,workTab=false,checkpoint=()=>{},onLoading=()=>{},reopenWorkTab
+  previewIndex=true,expectedUrl,workTab=false,indexLinks=false,checkpoint=()=>{},onLoading=()=>{},reopenWorkTab
 }={}) {
   const url=(await ext.tabs.get(tabId)).url;
   if(expectedUrl && url!==expectedUrl)throw scopeError();
-  const run=async options=>(await ext.scripting.executeScript({target:{tabId},func:visibleTables,args:[options]}))[0];
+  const run=async options=>(await ext.scripting.executeScript({target:{tabId},func:visibleTables,args:[options],injectImmediately:true}))[0];
   const execute=async options=>(await run(options))?.result;
   async function readOnce(){
     if((await ext.tabs.get(tabId)).url!==url)throw scopeError();
@@ -19,21 +19,23 @@ export async function sptDirectory(ext,tabId,wp,{
     if(!Array.isArray(tables))throw scopeError();
     const indexes=tables.filter(t=>t.indexSource==='sptdaftar');
     if(indexes.length!==1)throw scopeError();
-    const options={...indexes[0],url,previewIndex,scope:{wp,source:'sptdaftar',manual:true}};
+    const options={...indexes[0],url,previewIndex,indexLinks,scope:{wp,source:'sptdaftar',manual:true}};
     const frame=await run(options),data=frame?.result;
     if(data?.loading)return {loading:data.skip};
     if(!data?.indexScope){if(previewIndex && data?.skip)throw Error(data.skip);throw scopeError();}
     return {options,data,documentId:frame.documentId};
   }
   async function read(){
-    let index=await readOnce();
+    const deadline=Date.now()+sptReadWaitMs;
+    const inspect=()=>waitForSptRead(readOnce(),{deadline,checkpoint,timeout:loadTimeout,onLoading:workTab?onLoading:undefined});
+    let index=await inspect();
     if(!index.loading)return index;
     if(!workTab)throw Error(index.loading);
-    const deadline=Date.now()+loadLimit;
     do {
       onLoading(deadline-Date.now());
       await wait(250);await checkpoint();
-      index=await readOnce();
+      if(Date.now()>=deadline)break;
+      index=await inspect();
       if(!index.loading)return index;
     } while(Date.now()<deadline);
     throw loadTimeout();
@@ -41,17 +43,19 @@ export async function sptDirectory(ext,tabId,wp,{
   await read();
   let advanced=false;
   async function waitForIndex(checkpoint,previousDocument){
-    const deadline=Date.now()+(workTab?loadLimit:3000);
+    const deadline=Date.now()+(workTab?sptReadWaitMs:3000);
+    const initialChecks=workTab?[50,100]:[];
     let loading=false;
-    do {
-      await wait(150);await checkpoint();
-      try{
-        const index=await readOnce();
-        if(index.loading)loading=true;
-        else if(!previousDocument || index.documentId!==previousDocument) return index;
-      }catch{}
+    for(let check=0;Date.now()<deadline;check++){
+      await wait(initialChecks[check]??150);await checkpoint();
+      if(Date.now()>=deadline)break;
+      // The old document may still be visible while the tab returns to the list.
+      const index=await waitForSptRead(readOnce().catch(()=>null),{deadline,checkpoint,
+        timeout:workTab?loadTimeout:scopeError,onLoading:workTab?onLoading:undefined});
+      if(index?.loading)loading=true;
+      else if(index && (!previousDocument || index.documentId!==previousDocument))return index;
       if(workTab&&loading&&Date.now()<deadline)onLoading(deadline-Date.now());
-    } while(Date.now()<deadline);
+    }
     if(workTab&&loading)throw loadTimeout();
     throw scopeError();
   }
@@ -61,7 +65,9 @@ export async function sptDirectory(ext,tabId,wp,{
     const seekTurn=async direction=>{
       for(let attempt=0;attempt<3;attempt++){
         await checkpoint();
-        index=await turn(index,direction,workTab);
+        const moved=await turn(index,direction,workTab);
+        if(!moved)return null;
+        index=moved;
         if(!index.recheck)return null;
         const matched=findMatch();
         if(matched)return matched;
@@ -71,6 +77,41 @@ export async function sptDirectory(ext,tabId,wp,{
     };
     let selected=findMatch();
     if(selected)return selected;
+    selected=candidates.find(c=>c.navigation.savedTarget);
+    if(selected)return selected;
+    const current=index.data.position;
+    if(workTab&&limit===Infinity&&current?.pageNumber&&!current.filtered&&!current.conflict){
+      const nearest=candidates.map(candidate=>candidate.navigation.savedPage).filter(page=>page&&page!==current.pageNumber)
+        .sort((a,b)=>Math.abs(a-current.pageNumber)-Math.abs(b-current.pageNumber))[0];
+      if(nearest){
+        try{
+          selected=await seekTurn(nearest)||findMatch();
+          if(selected)return selected;
+          // If the numbered button is outside the pager, use the verified forward path.
+          while(index.data.canAdvance && index.data.position.pageNumber && index.data.position.pageNumber<nearest){
+            selected=await seekTurn(true)||findMatch();
+            if(selected)return selected;
+          }
+        }catch(error){
+          if(error.code)throw error;
+          index=await read();
+        }
+      }
+    }
+    const position=index.data.position;
+    const knownLaterPage=!position?.filtered&&!position?.conflict&&
+      (position?.range?.first>1||position?.pageNumber>1);
+    if(workTab&&limit===Infinity&&knownLaterPage&&index.data.canFirst&&index.data.canAdvance){
+      // The work tab can return to a numbered page after opening a form.
+      // A one-page probe avoids walking the whole prefix for an adjacent version.
+      try{
+        selected=await seekTurn(true)||findMatch();
+        if(selected)return selected;
+      }catch(error){
+        if(error.code)throw error;
+        index=await read();
+      }
+    }
     if(index.data.canFirst){
       selected=await seekTurn('first');
       if(selected)return selected;
@@ -99,16 +140,17 @@ export async function sptDirectory(ext,tabId,wp,{
   async function restore(candidate,view,checkpoint,failure){
     await checkpoint();
     if(view){
-      await candidate.navigation.returnToIndex(view,url,tabId,checkpoint,failure?.code==='SPT_LOAD_TIMEOUT');
+      const recoverUnmatched=['SPT_LOAD_TIMEOUT','SPT_UNVERIFIED'].includes(failure?.code);
+      await candidate.navigation.returnToIndex(view,url,tabId,checkpoint,recoverUnmatched);
       if(view.tabId===tabId)advanced=false;
       return waitForIndex(checkpoint);
     }
-    const recovered=await candidate.navigation.recoverIndex?.(tabId,url,{allowFreshIndex:Boolean(reopenWorkTab)});
+    const recovered=await candidate.navigation.recoverIndex?.(tabId,url,{allowFreshIndex:Boolean(reopenWorkTab),checkpoint});
     if(recovered===true){
       advanced=false;return waitForIndex(checkpoint);
     }
     if(recovered&&reopenWorkTab){
-      const fresh=await reopenWorkTab(recovered);
+      const fresh=await reopenWorkTab(recovered,checkpoint);
       if(fresh.url!==url)throw scopeError();
       tabId=fresh.id;advanced=false;
     }
@@ -121,13 +163,11 @@ export async function sptDirectory(ext,tabId,wp,{
   }
   async function turn(index,advance,allowRefresh=false){
     const expected=JSON.stringify(rowsInColumnOrder(index.data.rows,index.options.labels));
-    const deadline=Date.now()+loadLimit;
-    const loadingTimer=workTab?setInterval(()=>onLoading(Math.max(0,deadline-Date.now())),2000):null;
-    let next;
-    try{
-      next=await execute({...index.options,advance,expected,priorPosition:index.data.position,workTab});
-    }finally{if(loadingTimer!==null)clearInterval(loadingTimer);}
+    const deadline=Date.now()+sptReadWaitMs;
+    const pending=execute({...index.options,advance,expected,priorPosition:index.data.position,workTab,advanceDeadline:deadline});
+    const next=await waitForSptRead(pending,{deadline,checkpoint,timeout:loadTimeout,onLoading:workTab?onLoading:undefined});
     if(next?.loading && workTab)throw loadTimeout();
+    if(next?.end && Number.isSafeInteger(advance))return null;
     if(next?.staleBeforeAdvance){
       if(!allowRefresh)throw Error('Isi tabel berubah sejak pengambilan. Pilih ulang tabel.');
       const fresh=await read();
@@ -144,7 +184,8 @@ export async function sptDirectory(ext,tabId,wp,{
   return {get tabId(){return tabId;},find,restore,read,turn};
 }
 
-export async function collectSptQueue({directory,candidates,limit,indexLimit,checkpoint,createSink,onOpen,onSettled=()=>{}}){
+export async function collectSptQueue({directory,candidates,limit,indexLimit,checkpoint,createSink,onOpen,
+  stopCheckpoint,onComplete,onSearch=()=>{},onRestore=()=>{},onSettled=()=>{},onDeferred=()=>{}}){
   const remaining=new Set(candidates);
   const result={attempted:0,withPages:0,pages:0,problem:null};
   const fatal=error=>['IDENTITY','STOP','SCOPE','HOME_ACCOUNT'].includes(error?.code);
@@ -154,40 +195,47 @@ export async function collectSptQueue({directory,candidates,limit,indexLimit,che
       while(group.length){
         await checkpoint();
         let candidate;
-        try{candidate=await directory.find(group,{checkpoint,limit:indexLimit});}
+        try{onSearch();candidate=await directory.find(group,{checkpoint,limit:indexLimit});}
         catch(error){
           if(fatal(error))throw error;
           result.problem=error;
-          for(const c of group){createSink(c).finish(error);remaining.delete(c);}
+          onDeferred(group.map(candidate=>candidate.doc),error);
+          for(const c of group)remaining.delete(c);
           break;
         }
+        await checkpoint();
         group.splice(group.indexOf(candidate),1);remaining.delete(candidate);
         const {navigation}=candidate,sink=createSink(candidate);
         let view,failure;
         result.attempted++;
         try{
-          await checkpoint();onOpen(candidate);
+          onOpen(candidate);
           view=await navigation.open(directory.tabId,checkpoint);
           await navigation.collect(view,{limit,checkpoint,...sink});
         }catch(error){failure=error;}
-        if(!fatal(failure)){
-          try{await directory.restore(candidate,view,checkpoint,failure);}
+        const interrupted=failure?.code==='STOP'&&stopCheckpoint;
+        if(!fatal(failure)||interrupted){
+          try{onRestore(candidate);await directory.restore(candidate,view,interrupted||checkpoint,failure);}
           catch(error){
-            if(failure)sink.onIssue({label:'Pembukaan SPT'},failure);
-            failure=Object.assign(error,{code:error.code || 'SCOPE'});
+            if(interrupted) sink.onIssue({label:'Kembali ke daftar setelah dihentikan'},error);
+            else{
+              if(failure)sink.onIssue({label:'Pembukaan SPT'},failure);
+              failure=Object.assign(error,{code:error.code || 'SCOPE'});
+            }
           }
         }
         const saved=sink.finish(failure);
+        if(!failure&&saved.completion)await onComplete?.(candidate.doc,saved.completion);
         if(saved.pages){result.withPages++;result.pages+=saved.pages;}
         if(saved.reused)result.reused=(result.reused||0)+saved.reused;
         if(saved.issues.length)result.problem=new Error(saved.issues.at(-1));
-        onSettled(result.attempted);
+        onSettled(result.attempted,result.withPages);
         if(fatal(failure))throw failure;
       }
     }
   }catch(error){
     result.problem=error;
-    for(const candidate of remaining)createSink(candidate).finish(error);
+    if(remaining.size)onDeferred([...remaining].map(candidate=>candidate.doc),error);
   }
   return result;
 }

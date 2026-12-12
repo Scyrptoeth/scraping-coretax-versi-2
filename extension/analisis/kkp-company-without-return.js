@@ -3,6 +3,7 @@ import {listRowType} from '../app-package-entries.js';
 import {rowsOf} from './model.js';
 import {sourceAmount} from './withholding-forms.js';
 import {signedSumCell} from '../archive/table.js';
+import {supportsCompanyTaxYear} from './company-income-tax.js';
 
 const subjects=[
   ['sales','Peredaran usaha'],['cost','Harga pokok penjualan'],['expenses','Beban usaha'],
@@ -142,6 +143,7 @@ export function companyWithoutReturn(pkg,year,checked){
       withoutReturn:true,amount:0,source:sales?source+'\n'+details.map(r=>r.Sumber).join('\n'):source,
       prefill:sales&&observed?.periods.length===12?observed.amount:null,observedPrefill:sales?observed:null,
       prefillLabel:'Nilai awal dari SPT Masa PPN',sourceTitle:'Sumber daftar dan SPT Masa PPN',detailTitle:'Rincian SPT Masa PPN',
+      ...(code==='tax'&&supportsCompanyTaxYear(year)?{companyTaxCalculator:true}:{}),
       partial:sales?n<12||issues.length>0:true,coverage:sales?coverage:['Perlu pengujian dokumen untuk pos ini.'],
       explanation:explanation+(sales?' Penyerahan PPN adalah pembanding awal untuk menguji peredaran usaha.':''),details:detail};
   });

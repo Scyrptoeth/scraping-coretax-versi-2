@@ -37,7 +37,7 @@ test('Saran KKP hanya untuk indeks tersedia; dasar awal tetap terbaca sesudah in
 test('Saran sektoral mengacu pada KLU dan edisi pilihan petugas serta dapat ditelusuri setelah nama diganti',()=>{
   const suggestions=suggestedRequests(index,focused,'2025',{reference:{code:'01111',edition:'2020'}});
   const sector=suggestions.filter(d=>d.probis);
-  assert.equal(sector.length,2);
+  assert.deepEqual(sector.map(d=>d.probis.document),['panen','stok','lahan','timbang','pelunasan','jasa']);
   assert.equal(sector[0].probis.year,'2025');
   const renamed={...sector[0],number:1,name:'Nama permintaan yang dirinci petugas'};
   assert.equal(duplicateRequest([renamed],sector[0]),renamed);

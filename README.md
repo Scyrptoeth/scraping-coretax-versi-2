@@ -1,20 +1,20 @@
 # Scraping Coretax Versi 2
 
-**Prarilis 0.18.18.** Setelah login di beranda Coretax, isi satu NPWP dan periode di ekstensi. **Mulai tarik** mencari WP dan membuka sumber pilihan di tab kerja. Di pemutar, Anda dapat memeriksa profil, SPT dan transaksi buku besar. Rincian mutu data menunjukkan sumber yang masih kurang.
+**Prarilis 0.18.37 · Clarity untuk desktop.** Tombol **Mulai tarik** membaca sumber pilihan dari sesi beranda Coretax tanpa berpindah halaman. Pemutar menyediakan BT-01 dan BT-02 untuk merekonsiliasi bukti potong terbitan dengan SPT Masa dan setoran. [Panduan penarik](docs/SCRAPING.md#mengambil-sumber) · [Hasil uji](docs/KESETARAAN.md)
 
-[Unduh dan pasang melalui GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/) · [Situs Vercel](https://scraping-coretax-versi-2.vercel.app/) · [Paket prarilis GitHub](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.18)
+[Unduh dan pasang melalui GitHub Pages](https://scyrptoeth.github.io/scraping-coretax-versi-2/) · [Situs Vercel](https://scraping-coretax-versi-2.vercel.app/) · [Prarilis 0.18.37 di GitHub](https://github.com/Scyrptoeth/scraping-coretax-versi-2/releases/tag/v0.18.37)
 
 ## Mencoba ekstensi
 
 1. Unduh dan ekstrak ZIP. Buka `chrome://extensions`, aktifkan Mode developer, klik **Muat yang belum dipaketkan**, lalu pilih folder yang memuat `manifest.json`.
-2. Buka beranda Coretax dan login di profil Chrome yang sama. Pada ekstensi, isi penugasan dan satu NPWP. Pilih periode, jenis SPT, serta sumber. Centang pernyataan kerahasiaan.
-3. **Pratinjau WP** memperlihatkan WP dan versi SPT dalam periode pilihan. Anda juga dapat langsung memilih **Mulai tarik**. Untuk membaca formulir, sertakan **Induk dan lampiran SPT**. Periksa catatan sumber yang belum terbaca.
+2. Buka beranda Coretax dan login di profil Chrome yang sama. Di **Penugasan**, periksa nama penarik dan isi satu NPWP. Pilih periode, jenis SPT, serta sumber di **Cakupan data**. Periksa **Cara menarik**, lalu centang pernyataan kerahasiaan di **Konfirmasi**.
+3. Pilih **Mulai tarik** untuk membaca data tanpa berpindah halaman. Untuk membaca formulir, sertakan **Induk dan lampiran SPT**. Pilih **Pratinjau WP** jika perlu memeriksa identitas dan versi SPT melalui tampilan Coretax terlebih dahulu. Periksa catatan sumber yang belum terbaca.
 4. Pilih **Unduh paket** untuk menyimpan hasil atau **Buka di Analisis** untuk memeriksanya. Untuk paket yang sudah tersedia, buka **Buka Analisis**, lalu pilih berkas.
 5. Periksa integritas, identitas dan cakupan sebelum membaca angka. Simpan isian kerja yang diperlukan sebelum menutup pemutar.
 
 ## Cakupan dan bukti
 
-Prarilis ini dikembangkan secara mandiri dengan acuan VERITAX v1.32.0. Penarikan seluruh modul Coretax dalam satu perintah, kesetaraan seluruh UI, perhitungan fiskal, dan kelengkapan kertas kerja masih memerlukan pengembangan dan pembandingan.
+Proyek ini dikembangkan secara mandiri. Matriks mencatat pengujian terhadap VERITAX 1.78.0 dan menyimpan hasil pembandingan historis dengan 1.32.0. Bukti kesetaraan berlaku untuk sumber, skenario, dan keluaran yang tercatat dalam pengujian. [Matriks kesetaraan](docs/KESETARAAN.md)
 
 Pemutar mencocokkan saldo buku besar dengan baris sumber per periode. Di **Kertas Kerja → KKA**, Anda dapat menelusuri angka potensi per jenis pajak sampai ke butir dan bukti yang mendasarinya. Tautan di Word membuka rekap dan lampiran pendamping di Excel. [Hasil dan batas pengujian](docs/KESETARAAN.md#hasil-luring-01818)
 

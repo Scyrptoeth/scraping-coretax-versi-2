@@ -66,29 +66,66 @@ async function v2Evidence(browser,url){
   const rows=async n=>{await table.waitFor();assert.equal(await table.locator('tbody tr').count(),n);};
   await load(page,url,original,false);
   assert.equal(await tab.locator('.spt-count').innerText(),'76');await tab.click();
-  await chip(years,'2025',36).waitFor();assert.equal(await year.inputValue(),'');await rows(50);
-  await page.evaluate(()=>{window.print=()=>{const view=document.querySelector('.spt-print-list');window.printedSpt={rows:view?.querySelectorAll('table tr').length-1,text:view?.innerText};};});
+  await chip(years,'2025',36).waitFor();assert.equal(await year.count(),0);assert.equal(await kind.count(),0);
+  assert.equal(await chip(years,'Semua tahun',73).getAttribute('aria-pressed'),'true');await rows(50);
+  await page.evaluate(()=>{window.print=()=>{
+    const view=document.querySelector('.spt-print-list');
+    window.printedSpt={
+      rows:view?.querySelectorAll('table tr:has(td)').length,
+      text:view?.textContent,
+      links:[...view.querySelectorAll('a[href^="#"]')].map(a=>{
+        const target=view.querySelector(a.hash);
+        return [a.textContent,target?.textContent];
+      }),
+      groups:[...view.querySelectorAll('.spt-print-year')].map(section=>[
+        section.querySelector('h2').textContent,section.nextElementSibling.querySelectorAll('tbody tr').length
+      ]),
+      view:view.cloneNode(true)
+    };
+  };});
   const print=page.getByRole('button',{name:'Cetak daftar ini (PDF)',exact:true});
   await print.click();assert.equal(await page.evaluate(()=>window.printedSpt.rows),73);
+  assert.equal(await page.locator('.spt-print-list').count(),0);
+  const printLinks=await page.evaluate(()=>window.printedSpt.links);
+  assert.deepEqual(printLinks.filter(([label])=>label.startsWith('Tahun')).sort(),[
+    ['Tahun 2024','Tahun 2024'],['Tahun 2025','Tahun 2025']
+  ]);
+  assert.deepEqual(printLinks.filter(([label])=>label==='Kembali ke daftar isi'),[
+    ['Kembali ke daftar isi','Daftar isi'],['Kembali ke daftar isi','Daftar isi']
+  ]);
+  assert.deepEqual(await page.evaluate(()=>window.printedSpt.groups),[['Tahun 2025',36],['Tahun 2024',37]]);
+  if(process.env.SPT_LIST_PDF){
+    await page.evaluate(()=>{
+      document.body.append(window.printedSpt.view);
+      document.body.classList.add('print-catalog-active');
+    });
+    await page.pdf({path:process.env.SPT_LIST_PDF,format:'A4'});
+    await page.evaluate(()=>{
+      document.querySelector('.spt-print-list').remove();
+      document.body.classList.remove('print-catalog-active');
+    });
+  }
   const selected=page.getByRole('region',{name:'Formulir SPT pilihan'}),second=table.locator('.spt-period').nth(1);
   await second.focus();await page.keyboard.press('Enter');
   assert.equal(await second.getAttribute('aria-pressed'),'true');assert.ok(await selected.getByRole('combobox',{name:'Induk / lampiran'}).count());
   await chip(years,'2025',36).click();await rows(36);
-  await chip(years,'Semua tahun',73).click();assert.equal(await year.inputValue(),'');await chip(kinds,'PPN',24).waitFor();
+  await chip(years,'Semua tahun',73).click();assert.equal(await chip(years,'Semua tahun',73).getAttribute('aria-pressed'),'true');await chip(kinds,'PPN',24).waitFor();
   const ppn=chip(kinds,'PPN',24);await ppn.focus();await page.keyboard.press('Enter');
-  assert.equal(await ppn.evaluate(b=>document.activeElement===b),true);assert.equal(await kind.inputValue(),'PPN');await rows(24);
+  assert.equal(await ppn.evaluate(b=>document.activeElement===b),true);assert.equal(await ppn.getAttribute('aria-pressed'),'true');await rows(24);
   const search=page.getByRole('searchbox',{name:'Cari di tabel Daftar SPT',exact:true});
   await search.fill('2024-07');const found=await table.locator('tbody tr').count();assert.ok(found>0&&found<24);
   await print.click();assert.equal(await page.evaluate(()=>window.printedSpt.rows),found);
-  assert.match(await page.evaluate(()=>window.printedSpt.text),/Juli 2024/);await search.fill('');
+  assert.match(await page.evaluate(()=>window.printedSpt.text),/Juli 2024/);
+  assert.deepEqual(await page.evaluate(()=>window.printedSpt.links),[]);
+  await search.fill('');
   await chip(years,'2024',12).waitFor();await chip(years,'2025',12).click();await rows(12);await chip(kinds,'Semua jenis',36).waitFor();
   await latest.uncheck();await rows(14);await chip(years,'2024',13).waitFor();await chip(kinds,'Semua jenis',38).waitFor();
   await amended.check();await rows(2);await chip(years,'2024',1).waitFor();await chip(years,'2025',2).waitFor();
   await chip(years,'Semua tahun',3).click();await rows(3);
   await table.getByRole('button',{name:'Buka'}).first().click();await page.getByRole('dialog').getByRole('heading',{name:'Induk',exact:true}).waitFor();
   await page.getByRole('button',{name:'Tutup',exact:true}).click();
-  await amended.uncheck();await year.selectOption('2024');await rows(13);assert.equal(await chip(years,'2024',13).getAttribute('aria-pressed'),'true');
-  await kind.selectOption('BADAN');await rows(1);assert.equal(await chip(kinds,'PPh Badan',1).getAttribute('aria-pressed'),'true');
+  await amended.uncheck();await chip(years,'2024',13).click();await rows(13);assert.equal(await chip(years,'2024',13).getAttribute('aria-pressed'),'true');
+  await kinds.getByRole('button',{name:'PPh Badan, '}).click();await rows(1);assert.equal(await chip(kinds,'PPh Badan',1).getAttribute('aria-pressed'),'true');
   await page.setViewportSize({width:390,height:844});await chip(years,'Semua tahun',2).click();await rows(2);
   for(const b of [...await years.getByRole('button').all(),...await kinds.getByRole('button').all()]){
     const bounds=await b.boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=391);

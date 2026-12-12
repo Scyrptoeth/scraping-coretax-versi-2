@@ -1,9 +1,9 @@
 import {normalizeId} from '../app-data.js';
 import {rowsOf} from './model.js';
+import {relatedParty} from './related-party.js';
 
-const managementTypes=new Map([['C_LC_DI','Direksi'],['C_LC_CO','Komisaris'],['C_LC_OT','Pihak lain']]);
 const roleOrder=['Direksi','Komisaris','Pihak lain','Pihak terkait (WP)'];
-const headings=['Peran','Nama','NPWP/NIK','Porsi (%)','Kode jabatan','Berlaku dari','s.d.','Status'];
+const headings=['Peran','Nama','NPWP/NIK','Porsi (%)','Kode jabatan','Berlaku dari','s.d.','Status','Jabatan'];
 const text=v=>typeof v==='string'?v.trim():Number.isSafeInteger(v)?String(v):'';
 const displayDay=day=>day?day.split('-').reverse().join('-'):'';
 
@@ -31,23 +31,23 @@ function registryDay(value){
   return Number.isFinite(+utc)&&utc.toISOString().slice(0,10)===day?day:'';
 }
 function officer(row,asOf){
-  const type=text(row.RelatedPersonType??row['Jenis Pihak Terkait']);
+  const party=relatedParty(row);
   const job=text(row.PersonRole??row['Kode jabatan']);
   const business=text(row.BusinessRoleType);
-  const declared=managementTypes.get(type)??roleOrder.find(label=>label.toLowerCase()===type.toLowerCase());
+  const declared=party.role;
   const rawShare=row.Percentage??row['Porsi (%)'];
   const share=typeof rawShare==='number'?rawShare:Number(text(rawShare).replace(',','.'));
   const owned=Number.isFinite(share)&&share>0;
   if(owned && declared!=='Direksi' && declared!=='Komisaris')return null;
   const role=declared || (row.TypeOfRelatedTaxpayer?'Pihak terkait (WP)':
-    [type,text(row.RelatedPersonSubType),business,job].filter(Boolean).join(' '));
-  const name=text(row.PersonName??row['Nama Pihak Terkait']),id=text(row.PersonNIKTIN??row['NPWP/NIK']);
+    [party.type,text(row.RelatedPersonSubType),business,job].filter(Boolean).join(' '));
+  const name=text(party.name),id=text(party.id);
   if(!name&&!id&&!role)return null;
-  const rawEnd=row.ValidTo??row['s.d.'],start=registryDay(row.ValidFrom??row['Berlaku dari']),end=registryDay(rawEnd);
+  const rawEnd=party.to,start=registryDay(party.from),end=registryDay(rawEnd);
   let status=text(row.Status);
   if(end)status=end<asOf?'Berakhir':'Aktif';
-  else if(!status && ('ValidTo' in row||'s.d.' in row) && (!text(rawEnd)||/^0001-01-01/.test(text(rawEnd))))status='Aktif';
-  return [role,name,id,owned?share:null,job,displayDay(start),displayDay(end),status||'Belum diketahui'];
+  else if(!status && rawEnd!==undefined && (!text(rawEnd)||/^0001-01-01/.test(text(rawEnd))))status='Aktif';
+  return [role,name,id,owned?share:null,job,displayDay(start),displayDay(end),status||'Belum diketahui',party.job];
 }
 const rank=role=>roleOrder.includes(role)?roleOrder.indexOf(role):roleOrder.length;
 

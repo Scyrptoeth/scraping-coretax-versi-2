@@ -1,6 +1,12 @@
+import {ledgerTransactionLabels,ledgerTypeLabels} from './ledger-table.js';
+import {relatedParty} from './related-party.js';
+import {withholdingPartName} from './withholding-forms.js';
+
 // Presentation only. Source identifiers remain available in the original response.
 const labels={
   GeneralInformation:'Identitas wajib pajak',GeneralInformatioinData:'Identitas wajib pajak',TaxpayerIdentity:'Identitas',
+  MainFormData:'Induk',TaxableIncome:'Penghasilan kena pajak',IncomeTaxInAYear:'PPh terutang setahun',
+  NetIncomeBeforeTax:'Laba sebelum pajak',Assets:'Aset',LiabilitiesAndEquity:'Liabilitas dan ekuitas',
   TaxpayerEconomic:'Kegiatan usaha',TaxpayerEconomicData:'Kegiatan usaha',MainAddress:'Alamat utama',MainAddressDatas:'Rincian alamat utama',
   MainEconomicCode:'Kegiatan usaha utama',MainBankAccount:'Rekening utama',ExecutiveOfficer:'Pengurus',
   TaxpayerFinancialInformationReporter:'Pelaporan informasi keuangan',ListActiveTaxpayerFlag:'Penanda aktif',Parties:'Pihak terkait',
@@ -18,6 +24,7 @@ const labels={
   TIN:'NPWP',TaxpayerTIN:'NPWP wajib pajak',TaxIdentificationNumber:'Nomor identitas pajak',BranchId:'Identitas cabang',
   PersonName:'Nama pihak terkait',PersonNIKTIN:'NIK atau NPWP pihak terkait',PersonRole:'Jabatan',RelatedPersonType:'Jenis pihak terkait',
   Percentage:'Persentase',TaxObjectNumber:'Nomor objek pajak',TaxObjectName:'Nama objek pajak',PropertyTypeCode:'Jenis objek',PropertySize:'Luas objek',
+  LandArea:'Luas tanah',BuildingArea:'Luas bangunan',
   TaxPeriodCode:'Masa pajak',PeriodCode:'Masa pajak',TaxPeriod:'Masa pajak',TaxYear:'Tahun pajak',FiscalYear:'Tahun pajak',
   ReturnSheetTypeCode:'Jenis SPT',ReturnSheetStatusCode:'Status pelaporan',ReturnSheetModel:'Model SPT',ReturnSheetVersionCode:'Versi SPT',
   ChannelCode:'Saluran pelaporan',ExpectedReturnDate:'Batas pelaporan',ReturnDate:'Tanggal lapor',ReceiptDate:'Tanggal diterima',
@@ -27,7 +34,7 @@ const labels={
   GroupType:'Kelompok',CodeOfAsset:'Kode harta',GroupAssetType:'Jenis harta',MonthYearAcquisition:'Bulan dan tahun perolehan',AcquisitionPrice:'Harga perolehan',
   RemainingBeginningValue:'Nilai buku awal tahun',MethodCommercial:'Metode komersial',MethodFiscal:'Metode fiskal',FiscalYearValue:'Nilai penyusutan fiskal tahun ini',
   TaxBase:'Dasar pengenaan pajak',OtherTaxBase:'DPP nilai lain',IncomeTax:'PPh',TaxBaseUsd:'Dasar pengenaan pajak (USD)',IncomeTaxUsd:'PPh (USD)',
-  TaxRate:'Tarif pajak',VAT:'PPN',STLG:'PPnBM',SellingPrice:'Harga jual',GrossIncome:'Penghasilan bruto',TaxArticle:'Pasal pajak',
+  TaxRate:'Tarif pajak',VAT:'PPN',STLG:'PPnBM',PPnBM:'PPnBM',SellingPrice:'Harga jual',GrossIncome:'Penghasilan bruto',TaxArticle:'Pasal pajak',
   DocumentNumberByBuyerInfor:'Nomor dokumen dari pembeli',TaxInvoiceCode:'Kode faktur pajak',TransactionCode:'Kode transaksi',SP2DNumber:'Nomor SP2D',
   InvoiceRecordId:'ID rekaman faktur',TableSource:'Asal data',TaxObject:'Objek pajak',TaxObjectCode:'Kode objek pajak',PlaceOfBusinessID:'Identitas tempat usaha',
   WithholdingSlipsNumber:'Nomor bukti potong',WithholdingSlipsDate:'Tanggal bukti potong',WithholdingNumber:'Nomor pemotongan',WithholdingDate:'Tanggal pemotongan',
@@ -122,16 +129,24 @@ export const taxTypes={VAT_VAT:'PPN',ICT_WIT:'PPh Pasal 21/26',ICT_WT:'PPh Unifi
 const isTaxType=key=>key==='TaxTypeCode'||key==='TaxType'||/^(?:kode )?jenis pajak$/i.test(key);
 const sourceColumns={'jenis spt':'ReturnSheetTypeCode','jenis surat pemberitahuan pajak':'ReturnSheetTypeCode',
   'status spt':'ReturnSheetStatusCode','model spt':'ReturnSheetModel','kanal':'ChannelCode','masa pajak':'TaxPeriodCode'};
-const enums={ReturnSheetTypeCode:formTypes,ChannelCode:{TAXPAYER_PORTAL:'Portal Wajib Pajak'},
+const flagNames={IS_UNDER_AUDIT:'Dalam pemeriksaan',IS_UNDER_TAX_AMNESTY:'Mengikuti amnesti pajak',
+  IS_UNDER_LBTAX_CLARIFICATION:'Dalam klarifikasi PBB',IS_UNDER_SUPERVISORY:'Dalam pengawasan',Djp_Online:'DJP Online',
+  Email_Validation:'Validasi email',Phone_Validation:'Validasi telepon',Password_Validation:'Validasi kata sandi',PKP:'PKP'};
+export const profileFlagLabel=value=>Object.hasOwn(flagNames,value)?flagNames[value]:'Penanda lain';
+const enums={ReturnSheetTypeCode:formTypes,TaxReturnType:formTypes,FlagType:flagNames,ChannelCode:{TAXPAYER_PORTAL:'Portal Wajib Pajak'},
   ReturnSheetStatusCode:{SUBMITTED:'Dilaporkan',DRAFT:'Konsep'},TaxpayerType:{TA002:'Badan',TA001:'Orang pribadi'},
   TaxpayerStatus:{ACTIVE:'Aktif',INACTIVE:'Tidak aktif'},AccountingTypeCode:{Payment:'Pembayaran',Liability:'Kewajiban'},
+  ReferenceType:{...formTypes,NoticeOfTaxCollection:'Surat tagihan pajak',TaxAssessment:'Surat ketetapan pajak',TaxReturn:'Surat pemberitahuan'},
+  TransactionType:ledgerTransactionLabels,
   DocumentStatus:{APPROVED:'Disetujui',REJECTED:'Ditolak',DRAFT:'Konsep'},HeaderAccountingTypeCode:{Payment:'Pembayaran',Liability:'Kewajiban'},
-  GroupType:{'Other Group':'Kelompok lainnya',Permanent:'Permanen','Non-permanent':'Tidak permanen'}};
+  GroupType:{'Other Group':'Kelompok lainnya',Permanent:'Permanen','Non-permanent':'Tidak permanen'},
+  MethodCommercial:{GL:'Garis lurus'},MethodFiscal:{GL:'Garis lurus'}};
 const months=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const families={PPN:'PPN','PPN-PEMUNGUT':'PPN pemungut',BADAN:'PPh Badan',OP:'PPh Orang Pribadi',PPH2126:'PPh 21/26',UNIFIKASI:'PPh Unifikasi'};
 const has=(o,k)=>Object.hasOwn(o,k);
 export function fieldLabel(path){
-  const key=String(path).split('.').at(-1);
+  const text=String(path);
+  const key=/^(?:\w+\.)+\w+$/.test(text)&&!(/^[A-Z]+\.\d+$/.test(text))?text.split('.').at(-1):text;
   if(isTaxType(key))return 'Jenis pajak';
   if(has(labels,key))return labels[key];
   const process=processLabel(key);if(process)return process;
@@ -145,8 +160,22 @@ export function fieldValue(path,value){
   const key=has(sourceColumns,alias)?sourceColumns[alias]:field;
   if(typeof value==='boolean')return value?'Ya':'Tidak';
   if(typeof value==='object')return Array.isArray(value)?value.length+' entri':Object.keys(value).length+' isian';
-  if(isTaxType(key)&&typeof value==='string'&&has(taxTypes,value))return taxTypes[value];
+  if(typeof value==='string'){
+    if(key==='RelatedPersonType'&&/^C_[A-Z0-9_]+$/.test(value))return relatedParty({RelatedPersonType:value}).role||'Jenis pihak terkait belum dirinci';
+    if(key==='RelatedPersonSubType'&&/^C_[A-Z0-9_]+$/.test(value))return relatedParty({RelatedPersonSubType:value}).job||'Jabatan belum dirinci';
+    if(key==='IdentificationNumberType'&&/^EXTID_\d+$/.test(value))return 'Jenis identitas belum dirinci';
+    if(key==='ReturnSheetVersionCode'&&has(formTypes,value))return 'Versi belum tercantum';
+  }
+  if(isTaxType(key)&&typeof value==='string'){
+    if(has(taxTypes,value))return taxTypes[value];
+    if(/^[A-Z\d]+_[A-Z_\d]+$/.test(value))return 'Uraian jenis pajak belum tersedia';
+  }
   if(has(enums,key)&&has(enums[key],value))return enums[key][value];
+  if(key==='GroupType'&&typeof value==='string'&&/^Group [1-4]$/.test(value))return 'Kelompok '+value.at(-1);
+  if(key==='MonthYearAcquisition'&&typeof value==='string'){
+    const match=/^(\d{4})-(0[1-9]|1[0-2])(?:-01(?:T00:00:00(?:\.0+)?(?:Z|\+07:00)?)?)?$/.exec(value);
+    if(match)return months[Number(match[2])-1]+' '+match[1];
+  }
   if(key==='ReturnSheetModel'&&typeof value==='string')return value.replace(/^(?:Amendment|Pembetulan)\s+0*(\d+)$/i,'Pembetulan $1');
   if(['PeriodCode','TaxPeriodCode','TaxPeriod'].includes(key)){
     const m=/^(0[1-9]|1[0-2])(0[1-9]|1[0-2])((?:19|20)\d{2})$/.exec(value);
@@ -164,7 +193,7 @@ export function fieldValue(path,value){
       }
     }
   }
-  if(has(enums,key)&&typeof value==='string'&&/^[A-Z][A-Z_\d]+$/.test(value))return 'Kode sumber '+value;
+  if(has(enums,key)&&typeof value==='string'&&/^(?:[A-Z\d]+_[A-Z_\d]+|[A-Z][A-Z\d]{3,}|\w+[a-z][A-Z]\w*)$/.test(value))return 'Pilihan lain pada sumber';
   if(typeof value==='number'&&/(?:Year|Number|Code|NIK|TIN|Identifier)$/.test(key))return String(value);
   return value;
 }
@@ -193,18 +222,100 @@ export function presentRows(rows,{label=fieldLabel,value=fieldValue,filledOnly=f
   }
   return rows.map(row=>Object.fromEntries(Object.entries(row).filter(([k])=>names.has(k)).map(([k,v])=>[names.get(k),value(k,v)])));
 }
+export function attachmentLabel(type,part){
+  const code=String(part).toLowerCase();
+  const key=code.replace(/-total$/,'');
+  const known=withholdingPartName(type,key);
+  const namedCode=/^[a-z][0-9][a-z0-9-]{0,7}$/.test(key)||key==='c'&&['PPN','PPN-PEMUNGUT'].includes(type);
+  const name=known?(/^lampiran/i.test(known)?known:'Lampiran '+known):
+    (namedCode?'Lampiran '+key.toUpperCase():'Lampiran SPT');
+  return code.endsWith('-total')?'Total '+name:name;
+}
+export function issuedWithholdingFile(path){
+  const match=/^(?:data\/)?bukti-potong-terbit\/(\d{4}-(?:0[1-9]|1[0-2]))\/([a-z][a-z\d]{1,7})\.json$/i.exec(String(path||''));
+  return match?{period:match[1],kind:match[2].toUpperCase()}:null;
+}
+const issuedRecipientLabels={EmployeeTin:'NPWP penerima penghasilan',EmployeeName:'Nama penerima penghasilan',
+  EmployeeTinName:'Identitas penerima penghasilan'};
+export function issuedWithholdingFieldLabel(key){
+  return Object.hasOwn(issuedRecipientLabels,key)?issuedRecipientLabels[key]:fieldLabel(key);
+}
 export function sourceLabel(path){
   if(!path)return '';
   const raw=String(path);
-  const m=/^(?:data\/)?spt\/([^/]+)\/(\d{4}(?:-\d{2})?)\/p(\d+)_[^/]+\/([\w-]+)\.json/i.exec(raw);
+  const m=/^(?:data\/)?spt\/([^/]+)\/(\d{4}(?:-\d{2})?)\/p(\d+)_[\w-]+(?:\/([\w-]+)\.json|$)/i.exec(raw);
   if(m){
     const [year,month]=m[2].split('-'),period=month&&months[+month-1]?months[+month-1]+' '+year:year;
-    return [m[4]==='induk'?'Induk SPT':'Lampiran '+m[4].toUpperCase(),families[m[1]]||m[1],period,Number(m[3])?'pembetulan '+Number(m[3]):'normal'].join(' · ');
+    const caption=!m[4]?'Versi SPT':m[4].toLowerCase()==='induk'?'Induk SPT':attachmentLabel(m[1].toUpperCase(),m[4]);
+    return [caption,families[m[1].toUpperCase()],period,Number(m[3])?'pembetulan '+Number(m[3]):'normal'].filter(Boolean).join(' · ');
   }
-  if(!/\.json(?:$|\b)/i.test(raw))return raw;
-  const p=raw.split(/\.json\b/i)[0].replace(/^data\//,'');
+  if(!/\.(?:json|xml|html?|js|mjs)\b/i.test(raw))return raw;
+  const p=raw.split(/\.(?:json|xml|html?|js|mjs)\b/i)[0].replace(/^data\//,'');
   if(/^bukubesar(?:-total)?\/\d{4}-(?:\d{2}|setahun)$/.test(p))return (p.startsWith('bukubesar-total')?'Total buku besar':'Buku besar')+' · '+p.split('/').pop();
-  const names={'profil/cari':'Pencarian identitas wajib pajak','profil/pencarian':'Pencarian identitas wajib pajak','spt/daftar':'Daftar SPT dilaporkan','spt/daftar-arsip':'Daftar SPT diarsipkan','spt/belum-dilaporkan':'SPT belum dilaporkan'};
+  const issued=issuedWithholdingFile(p+'.json');
+  if(issued){
+    const [year,month]=issued.period.split('-');
+    return 'Bukti potong terbit '+issued.kind+' · '+months[+month-1]+' '+year;
+  }
+  const slip=/^bukti-potong-lawan\/(\d{4})\/([a-z\d]{1,8})$/i.exec(p);
+  if(slip)return 'Bukti potong '+slip[2].toUpperCase()+' · '+slip[1];
+  const names={'profil/cari':'Pencarian identitas wajib pajak','profil/pencarian':'Pencarian identitas wajib pajak','profil/klu':'Klasifikasi lapangan usaha',
+    'spt/daftar':'Daftar SPT dilaporkan','spt/daftar-arsip':'Daftar SPT diarsipkan','spt/belum-dilaporkan':'SPT belum dilaporkan',
+    manifest:'Keterangan paket',payload:'Berkas sumber',response:'Berkas sumber',data:'Berkas sumber'};
   if(has(names,p))return names[p];
-  const leaf=p.split('/').at(-1).replace(/[-_]/g,' ');return leaf.charAt(0).toUpperCase()+leaf.slice(1);
+  const leaf=p.split('/').at(-1);
+  if(!/^[a-z]{2,}(?:-[a-z]{2,})*$/.test(leaf))return 'Berkas sumber';
+  const title=leaf.replace(/-/g,' ');return title.charAt(0).toUpperCase()+title.slice(1);
+}
+
+export function fieldPathLabel(value,label=fieldLabel){
+  const text=String(value??'');
+  const field=text.split('.').filter(part=>part&&!/^\d+$/.test(part)).at(-1);
+  if(!field)return '';
+  if(/^AC\d{4}$/.test(field))return 'Akun '+field;
+  const caption=label(field);
+  if(caption!==field)return caption;
+  return /[._\[\]{}]/.test(text)?'Isian tambahan':caption;
+}
+
+function labelSourceReferences(value,label){
+  if(typeof value!=='string')return value;
+  return value.replace(/https?:\/\/[^\s,]+|((?:[\w-]+\/)+[\w.-]+\.(?:json|xml|html?|js|mjs)\b|\bmanifest\.json\b|\b(?:data\/)?spt\/[\w-]+\/\d{4}(?:-\d{2})?\/p\d+_[\w-]+(?![\w/-]))(?: · ((?:\w+\[\d+\]|\w+)(?:\.(?:\w+\[\d+\]|\w+))+\b))?/gi,
+    (match,path,field)=>path?[sourceLabel(path),field&&label(field)].filter(Boolean).join(' · '):match);
+}
+
+export function sourceText(value){
+  return labelSourceReferences(value,fieldPathLabel);
+}
+
+export function referenceText(value,label=fieldLabel){
+  if(typeof value!=='string')return value;
+  const describe=label===fieldLabel?fieldPathLabel:label;
+  const field=token=>describe(token.replace(/\bbaris\[(\d+)\]/gi,'Baris $1'));
+  return labelSourceReferences(value,field)
+    .replace(/https?:\/\/[^\s,]+|\bTax Article\b|\b[A-Za-z]\w*(?:\[\d+\])?(?:\.[A-Za-z]\w*(?:\[\d+\])?)*(?!\w)/g,token=>{
+      if(/^https?:\/\//i.test(token))return token;
+      if(token==='Tax Article')return 'Pasal pajak';
+      if(has(ledgerTypeLabels,token))return ledgerTypeLabels[token];
+      return has(labels,token)||/[.\[]|[a-z][A-Z]/.test(token)?field(token):token;
+    });
+}
+
+export function userMessage(error,fallback='Tindakan belum dapat diselesaikan. Coba lagi.'){
+  const message=String(error?.message??error??'').trim();
+  if(!message)return fallback;
+  if(/\b(?:SyntaxError|TypeError|RangeError|ReferenceError|Unexpected (?:token|end)|JSON(?:\.parse)?|Failed to fetch|Cannot read properties|NetworkError|InvalidStateError|DataCloneError)\b/i.test(message)||
+     /(?:^|\n)\s*at \S+|^\s*[\[{]/.test(message))return fallback;
+  return sourceText(message);
+}
+
+export function displayTableValue(key,value){
+  if(typeof value==='string'){
+    if(/^\s*(?:\{\s*"[^"]+"\s*:|\[\s*\{)/.test(value))return 'Lihat rincian pada data sumber';
+    if(/^(?:Letak isian|Isian)(?: pembilang| penyebut)?$/.test(key)){
+      return value.replace(/\b\w+(?:\[\d+\])?(?:\.\w+(?:\[\d+\])?)+\b/g,field=>fieldPathLabel(field));
+    }
+    if(/^(?:Sumber|Asal data|Berkas sumber|Jejak sumber|Berkas tanggal lapor)$/i.test(key)&&/^[\w.-]+\.(?:json|xml|html?|js|mjs)$/i.test(value))return sourceLabel(value);
+  }
+  return sourceText(fieldValue(key,value));
 }

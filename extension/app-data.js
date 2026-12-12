@@ -9,8 +9,8 @@ export const catalogue = [
   ['Dokumen',[['dokumen','Daftar dokumen WP']]],
   ['SPT',[['sptdaftar','Daftar SPT dilaporkan'],['sptarsip','Daftar SPT diarsipkan',false],['sptbelum','Daftar SPT belum dilaporkan'],['sptisi','Induk dan lampiran SPT']]],
   ['Buku besar',[['bb','Buku besar per masa'],['bbtotal','Total pembanding buku besar'],['bbsaldo','Saldo seluruh periode',false]]],
-  ['Bukti potong',[['bplawan','Bukti potong dari lawan transaksi']]],
-  ['Tabel lain',[['tabelumum','Tabel lain yang terlihat']]]
+  ['Bukti potong',[['bplawan','Bukti potong dari lawan transaksi'],['bpterbit','Bukti potong yang diterbitkan WP',false]]],
+  ['Tabel lain',[['tabelumum','Tabel lain yang terlihat',false]]]
 ];
 export const sources = Object.fromEntries(catalogue.flatMap(([,list]) => list.map(([key,label]) => [key,label])));
 
@@ -145,8 +145,9 @@ export async function visibleTables(selected) {
   const ownerKeys=['npwp','npwpwp','npwpwajibpajak','npwpwajibpajakpusat','npwppemilik','maintaxpayertin','taxpayeridentificationnumber','taxpayeridentificationno'];
   const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),
     b=>b.toString(16).padStart(2,'0')).join('');
-  const tableTitle = (table,index) => table.caption?.innerText?.trim() || table.getAttribute('aria-label') ||
-    (table.getAttribute('aria-labelledby') || '').split(/\s+/).map(id=>document.getElementById(id)).filter(el=>el && visible(el)).map(el=>el.innerText.trim()).join(' ') || 'Tabel '+(index+1);
+  const tableLabel = table => table.caption?.innerText?.trim() || table.getAttribute('aria-label') ||
+    (table.getAttribute('aria-labelledby') || '').split(/\s+/).map(id=>document.getElementById(id)).filter(el=>el && visible(el)).map(el=>el.innerText.trim()).join(' ');
+  const tableTitle = (table,index) => tableLabel(table) || 'Tabel '+(index+1);
   function shape(table) {
     const rowNodes = [...table.querySelectorAll('tr,[role=row]')].filter(r => visible(r) && r.closest('table,[role=table],[role=grid]') === table);
     const cells = r => [...r.querySelectorAll(':scope > th,:scope > td,:scope > [role=columnheader],:scope > [role=gridcell],:scope > [role=cell]')].filter(visible);
@@ -202,7 +203,8 @@ export async function visibleTables(selected) {
     });
     return {data,cells,labels};
   }
-  function nextButton(table,first=false,includeDisabled=false) {
+  function paginationButton(table,kind='next',includeDisabled=false) {
+    const first=kind==='first',numbered=Number.isSafeInteger(kind);
     const host = table.closest('.p-datatable,[data-pc-name="datatable"],p-table,[role=region]');
     const controls = table.id ? [...document.querySelectorAll('button[aria-controls]')].filter(b => b.getAttribute('aria-controls')===table.id) : [];
     if (host && [...host.querySelectorAll('table,[role=table],[role=grid]')].filter(visible).length===1) {
@@ -215,10 +217,12 @@ export async function visibleTables(selected) {
       const names=[b.getAttribute('aria-label'),b.title,b.innerText,
         ...(b.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText || '')]
         .map(s=>(s || '').trim()).filter(Boolean);
-      const iconSelector=first?'.p-paginator-first,[data-pc-section="firstpagebutton"],[data-pc-section="first"]':
+      const iconSelector=numbered?'.p-paginator-page,[data-pc-section="pagebutton"]':
+        first?'.p-paginator-first,[data-pc-section="firstpagebutton"],[data-pc-section="first"]':
         '.p-paginator-next,[data-pc-section="nextpagebutton"],[data-pc-section="next"]';
       const icon=b.closest('.p-paginator,p-paginator,[data-pc-name="paginator"]') && b.matches(iconSelector);
-      const label=first?/^(?:first(?: page)?|halaman pertama)$/i:/^(?:next(?: page)?|(?:halaman )?(?:berikut(?:nya)?|selanjutnya))$/i;
+      const label=numbered?new RegExp('^(?:(?:go to )?page |halaman(?: ke)? )?'+kind+'$','i'):
+        first?/^(?:first(?: page)?|halaman pertama)$/i:/^(?:next(?: page)?|(?:halaman )?(?:berikut(?:nya)?|selanjutnya))$/i;
       const arrow=first?/^[«⏮]$/:/^[›→]$/;
       const destructive=[b,...b.querySelectorAll('[class],[aria-label],[title]')].some(el=>
         /\b(?:hapus|delete|trash|kirim|send|simpan|save|edit|pencil|submit)\b/i.test(
@@ -226,7 +230,8 @@ export async function visibleTables(selected) {
       return ownsPager && visible(b) && (includeDisabled || !b.matches(':disabled,.p-disabled,[aria-disabled="true"],[data-p-disabled="true"]')) &&
         (!b.hasAttribute('aria-controls') || b.getAttribute('aria-controls')===table.id) &&
         !destructive && !b.hasAttribute('formaction') && (!b.form || b.type==='button') && !b.matches('[type=submit],[type=reset]') &&
-        (icon || names.some(n=>label.test(n))) && names.every(n=>label.test(n) || arrow.test(n));
+        (numbered?icon&&b.innerText.trim()===String(kind)&&!b.matches('[aria-current="page"],.p-highlight'):
+          icon||names.some(n=>label.test(n))) && names.every(n=>label.test(n) || !numbered&&arrow.test(n));
     });
     return candidates.length===1 ? candidates[0] : null;
   }
@@ -278,7 +283,7 @@ export async function visibleTables(selected) {
     const [first,last,total]=ranges[0]?.slice(1).map(parse)||[];
     const range=ranges.length && ranges.every(r=>r.slice(1).map(parse).join('/')===[first,last,total].join('/')) && Number.isSafeInteger(total) &&
       (count===0?first===0 && last===0 && total===0:first>=1 && last-first+1===count && last<=total)?{first,last,total}:null;
-    const firstControl=nextButton(table,true,true),nextControl=nextButton(table,false,true);
+    const firstControl=paginationButton(table,'first',true),nextControl=paginationButton(table,'next',true);
     const disabled=b=>Boolean(b && b.matches(':disabled,.p-disabled,[aria-disabled="true"],[data-p-disabled="true"]'));
     const activeColumns=[...local.querySelectorAll('.p-column-filter-menu-button-active,.p-datatable-column-filter-button-active,.p-column-filter-active')].map(el=>el.closest('td,th')?.cellIndex??-1);
     const fields=[...local.querySelectorAll('thead input,thead select,input[type=search],[role=search] input,input[placeholder*="cari" i],input[aria-label*="filter" i],input[aria-label*="cari" i]')];
@@ -337,29 +342,31 @@ export async function visibleTables(selected) {
     return panel?.wp===selected.wp?panel:null;
   }
   if (selected == null) return tables.map((table,index) => {
-    const {data,labels} = shape(table);
-    return {index,rows:data.length,labels,tableId:table.id,canAdvance:!!nextButton(table),title:tableTitle(table,index),
+    const {data,labels} = shape(table), name=tableLabel(table);
+    return {index,rows:data.length,labels,tableId:table.id,tableLabel:name,canAdvance:!!paginationButton(table),title:name||'Tabel '+(index+1),
       ...(isIndex(labels)?{indexSource:'sptdaftar'}:{})};
   });
-  if (!tables[selected.index]) throw new Error('Tabel berubah. Periksa ulang tab.');
-  const currentTable=tables[selected.index], current=shape(currentTable);
-  if (JSON.stringify(current.labels) !== JSON.stringify(selected.labels) || location.href !== selected.url ||
-      (!selected.quick?.afterMove && current.data.length !== selected.rows) || currentTable.id!==selected.tableId || tableTitle(currentTable,selected.index)!==selected.title) {
-    throw new Error('Tampilan tab berubah. Pilih ulang tabel yang hendak diambil.');
-  }
-  const currentRows=records(current);
   if(selected.homeRead){
-    if(location.origin!=='https://coretax.intranet.pajak.go.id')return {skip:'Alamat sumber berubah.'};
+    if(location.origin!=='https://coretax.intranet.pajak.go.id'||location.href!==selected.url)return {skip:'Alamat sumber berubah.'};
+    const matches=selected.tableId?tables.filter(t=>t.id===selected.tableId):tables.slice(selected.index,selected.index+1).filter(t=>!t.id);
+    const currentTable=matches.length===1?matches[0]:null;
+    const changed={skip:'Tabel atau susunan kolom sumber berubah.'};
+    const inPanel=()=>!selected.panelId||document.getElementById(selected.panelId)?.contains(currentTable);
+    if(!currentTable||!inPanel()||tableLabel(currentTable)!==selected.tableLabel)return changed;
     const host=currentTable.closest('.p-datatable,[data-pc-name="datatable"],p-table,[role=region]')||currentTable;
     if(currentTable.closest('[aria-busy=true]')||[...host.querySelectorAll('.p-datatable-loading-overlay,.p-datatable-loading,[data-pc-section=loadingoverlay],[role=progressbar]')].some(visible))return {loading:true};
+    const current=shape(currentTable);
+    if(JSON.stringify(current.labels)!==JSON.stringify(selected.labels))return changed;
+    const currentRows=records(current);
     const pos=indexPosition(currentTable,currentRows.length);
     const {pageNumber}=pos;
-    if(pos.conflict)return {skip:'Rentang halaman berbeda dengan jumlah baris pada tabel.'};
+    if(pos.conflict)return {positionConflict:true};
     const stamp=await digest([current.labels,currentRows,pos,pageNumber]);
     if(selected.homeRead.expect && selected.homeRead.expect!==stamp)return {stalePage:true};
     if(selected.homeRead.move){
-      const first=selected.homeRead.move==='first',control=nextButton(currentTable,first);
-      if(!pos.range && !pageNumber && !first || !control || !selected.homeRead.expect || !currentTable.isConnected || location.href!==selected.url ||
+      const first=selected.homeRead.move==='first',control=paginationButton(currentTable,first?'first':'next');
+      if(!pos.range && !pageNumber && !first || !control || !selected.homeRead.expect || !currentTable.isConnected || !inPanel() || location.href!==selected.url ||
+        currentTable.id!==selected.tableId || tableLabel(currentTable)!==selected.tableLabel ||
         JSON.stringify(records(shape(currentTable)))!==JSON.stringify(currentRows) ||
         JSON.stringify(indexPosition(currentTable,currentRows.length))!==JSON.stringify(pos))
         return {skip:'Halaman tabel tidak dapat dipindahkan dengan pasti.'};
@@ -368,12 +375,19 @@ export async function visibleTables(selected) {
     const emptyCells=currentRows.length?[]:[...currentTable.querySelectorAll('tbody tr td')].filter(el=>visible(el)&&el.closest('table')===currentTable &&
       (el.colSpan>=current.labels.length || el.closest('tr').matches('.p-datatable-emptymessage,[data-pc-section=emptymessage]')) &&
       /^(?:tidak ada data(?: yang ditemukan| yang tersedia)?|data tidak ditemukan|no (?:data|records)(?: (?:available|found))?)[.!]?$/i.test(el.innerText.trim()));
-    const hasPaginator=Boolean(nextButton(currentTable,true,true)||nextButton(currentTable,false,true)||
+    const hasPaginator=Boolean(paginationButton(currentTable,'first',true)||paginationButton(currentTable,'next',true)||
       [...paginationHost(currentTable).querySelectorAll('.p-paginator,p-paginator,[data-pc-name="paginator"],nav[aria-label*="halaman" i],nav[aria-label*="pagin" i]')].some(visible));
-    return {rows:currentRows,range:pos.range,pageNumber,atStart:pos.atStart,atEnd:pos.atEnd,canFirst:Boolean(nextButton(currentTable,true)),
+    return {rows:currentRows,range:pos.range,pageNumber,atStart:pos.atStart,atEnd:pos.atEnd,canFirst:Boolean(paginationButton(currentTable,'first')),
       hasPaginator,explicitEmpty:emptyCells.length===1,stamp,filtered:pos.filtered,
-      filterHash:await digest(pos.filterState),canAdvance:Boolean(nextButton(currentTable))};
+      filterHash:await digest(pos.filterState),canAdvance:Boolean(paginationButton(currentTable))};
   }
+  if (!tables[selected.index]) throw new Error('Tabel berubah. Periksa ulang tab.');
+  const currentTable=tables[selected.index], current=shape(currentTable);
+  if (JSON.stringify(current.labels) !== JSON.stringify(selected.labels) || location.href !== selected.url ||
+      (!selected.quick?.afterMove && current.data.length !== selected.rows) || currentTable.id!==selected.tableId || tableTitle(currentTable,selected.index)!==selected.title) {
+    throw new Error('Tampilan tab berubah. Pilih ulang tabel yang hendak diambil.');
+  }
+  const currentRows=records(current);
   function checkScope(rows,labels,table=currentTable) {
     const key = value => value.toLowerCase().replace(/[^a-z]/g,'');
     const ownerColumns = labels.filter(label=>ownerKeys.includes(key(label)));
@@ -461,27 +475,28 @@ export async function visibleTables(selected) {
         return {skip:'Halaman sumber berubah saat isi tabel sedang dicocokkan.'};
       if(selected.quick.move){
         const first=selected.quick.move==='first';
-        const control=selected.quick.expect && position.range && (first?!position.atStart:selected.quick.move==='next'&&!position.atEnd) && nextButton(currentTable,first);
+        const control=selected.quick.expect && position.range && (first?!position.atStart:selected.quick.move==='next'&&!position.atEnd) && paginationButton(currentTable,first?'first':'next');
         if(!control)return {skip:'Tombol halaman pada tabel sumber belum dapat dipastikan.'};
         control.click();
         return {moved:true};
       }
       return {stamp,slices,pageHash,filterHash,owner:checked.ownerColumns,period:checked.periodColumns,range:position.range,filtered:position.filtered,filterValueHidden:position.filterValueHidden,
-        atStart:position.atStart,atEnd:position.atEnd,canFirst:!!nextButton(currentTable,true),canAdvance:!!nextButton(currentTable)};
+        atStart:position.atStart,atEnd:position.atEnd,canFirst:!!paginationButton(currentTable,'first'),canAdvance:!!paginationButton(currentTable)};
     }
     if(selected.restartIndex){
       if(checked.skip || !checked.indexScope || selected.scope.source!=='sptdaftar')return {skip:'Daftar dan WP belum cocok.'};
       location.reload();
       return {returning:true};
     }
-    if (selected.openSpt) {
-      if (checked.skip || !checked.indexScope || selected.scope.source!=='sptdaftar') return {skip:'WP atau daftar SPT dilaporkan belum cocok.'};
-      const matches=currentRows.map((row,i)=>current.labels.every((k,j)=>row[k]===selected.openSpt[j])?i:-1).filter(i=>i>=0);
-      if(matches.length!==1)return {skip:'Baris SPT berubah atau muncul lebih dari sekali.'};
+    if (selected.openSpt || selected.indexLinks&&!selected.advance) {
+      if (checked.skip || !checked.indexScope || selected.scope.source!=='sptdaftar')
+        return selected.openSpt?{skip:'WP atau daftar SPT dilaporkan belum cocok.'}:checked;
       const positive=/^(?:lihat|tampilkan|buka|view|show)(?: (?:detail |rincian )?(?:spt|surat pemberitahuan|tax return|return sheet))?$|^(?:detail|rincian)(?: spt)?$/i;
       const blockedAction=/sendemail|viewreceipt|downloadpdf|(?:^|[-_])(?:send|download|kirim|unduh|hapus|delete|edit|ubah|submit|sign|tandaterima)(?:button)?(?:$|[-_])/i;
-      const buttons=[...current.data[matches[0]].querySelectorAll('a[href],button,input[type=button],[role=button]')].filter(el=>{
-        if(!visible(el) || el.matches(':disabled,[aria-disabled=true]') || el.closest('tr,[role=row]')!==current.data[matches[0]])return false;
+      const readTarget=url=>url.origin===location.origin && !url.username && !url.password &&
+        !/(?:^|[/?&=_-])(?:edit|delete|create|submit|sign|hapus|ubah|kirim|receipt|download|unduh|sendemail|viewreceipt|submitteddownloadpdf|requestdownloadpdf)(?:button)?(?:$|[/?&=_-])/i.test(url.pathname+url.search);
+      const controls=row=>[...row.querySelectorAll('a[href],button,input[type=button],[role=button]')].filter(el=>{
+        if(!visible(el) || el.matches(':disabled,[aria-disabled=true]') || el.closest('tr,[role=row]')!==row)return false;
         if(blockedAction.test(el.id))return false;
         const labelledBy=(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
         if(labelledBy.some(id=>!document.getElementById(id)))return false;
@@ -492,20 +507,45 @@ export async function visibleTables(selected) {
           el.matches('input[type=button]')?el.value:'',el.id==='ViewButton'?el.id:'']
           .map(s=>(s || '').replace(/\s+/g,' ').trim()).filter(Boolean);
         if(!names.length || !names.every(s=>s==='ViewButton' || positive.test(s)))return false;
-        if(el.matches('a'))return el.origin===location.origin && !el.username && !el.password && !el.ping && !el.hasAttribute('download') &&
-          ['', '_self','_blank'].includes(el.target) && !/(?:^|[/?&=_-])(?:edit|delete|create|submit|sign|hapus|ubah|kirim|receipt|download|unduh|sendemail|viewreceipt|submitteddownloadpdf|requestdownloadpdf)(?:button)?(?:$|[/?&=_-])/i.test(el.pathname+el.search);
+        if(el.matches('a'))return readTarget(el) && !el.ping && !el.hasAttribute('download') && ['', '_self','_blank'].includes(el.target);
         return el.matches('button[type=button],input[type=button]') || (el.matches('button:not([type])') && !el.form);
       });
-      if(buttons.length!==1)return {skip:'Baris ini belum memiliki satu tombol lihat yang dapat dikenali.'};
+      if(!selected.openSpt){
+        const viewLinks=current.data.map(row=>{
+          const [link,...extra]=controls(row);
+          return !extra.length&&link?.matches('a')&&link.href!==location.href&&!link.hash?link.href:null;
+        });
+        return {...checked,viewLinks,canAdvance:!!paginationButton(currentTable),canFirst:!!paginationButton(currentTable,'first'),
+          position:indexPosition(currentTable,currentRows.length)};
+      }
+      const matches=currentRows.map((row,i)=>current.labels.every((k,j)=>row[k]===selected.openSpt[j])?i:-1).filter(i=>i>=0);
+      if(matches.length!==1)return {skip:'Baris SPT berubah atau muncul lebih dari sekali.'};
+      const buttons=controls(current.data[matches[0]]);
+      if(buttons.length!==1)return {skip:'Baris ini belum memiliki satu tombol lihat yang dapat dikenali.',code:'SPT_ACTION_UNAVAILABLE'};
       const control=buttons[0];
       // Dispatch in this turn while the verified row and taxpayer are still current.
-      const target=control.matches('a') ? control.href : null;
+      let target=control.matches('a') ? control.href : null;
+      if(selected.sameTab && target){location.assign(target);return {opened:true,target};}
+      if(selected.sameTab){
+        // The page's read button can use window.open. Retarget this verified click only.
+        const original=window.open;
+        window.open=address=>{
+          let url;
+          try{url=new URL(address,location.href);}catch{return null;}
+          if(readTarget(url) && url.pathname.startsWith('/returnsheets/id-ID/') && url.href!==location.href)
+            target=url.href;
+          return null;
+        };
+        try{control.click();}finally{window.open=original;}
+        if(target)location.assign(target);
+        return {opened:true,target};
+      }
       control.click();
       return {opened:true,target};
     }
-    if(checked.skip || !selected.advance) return {...checked,canAdvance:!!nextButton(currentTable),
+    if(checked.skip || !selected.advance) return {...checked,canAdvance:!!paginationButton(currentTable),
       ...(selected.previewIndex && checked.indexScope?{position:indexPosition(currentTable,currentRows.length)}:{}),
-      ...(checked.indexScope?{canFirst:!!nextButton(currentTable,true)}:{})};
+      ...(checked.indexScope?{canFirst:!!paginationButton(currentTable,'first')}:{})};
   }
   if (!selected.advance) return currentRows;
   if (!selected.scope && !sameOwner(currentRows,selected.owner)) throw new Error('Paginasi membutuhkan kolom NPWP pemilik yang cocok pada setiap baris. Lanjutkan per halaman.');
@@ -514,16 +554,27 @@ export async function visibleTables(selected) {
       return {staleBeforeAdvance:true};
     throw new Error('Isi tabel berubah sejak pengambilan. Pilih ulang tabel.');
   }
-  const next=nextButton(currentTable,selected.advance==='first' && selected.scope?.source==='sptdaftar');
-  if (!next) return {end:true};
   const prior=selected.priorPosition;
+  const target=Number.isSafeInteger(selected.advance)?selected.advance:null;
+  const goFirst=selected.advance==='first' && selected.scope?.source==='sptdaftar';
+  let firstRow=goFirst?1:prior?.range?.last+1;
+  if(target!==null){
+    if(target<1 || !selected.workTab || !selected.previewIndex || selected.scope?.source!=='sptdaftar' || !prior?.pageNumber ||
+        prior.filtered || prior.conflict || target===prior.pageNumber)return {end:true};
+    if(prior.range){
+      const size=prior.pageNumber===1?prior.range.last:(prior.range.first-1)/(prior.pageNumber-1);
+      if(!Number.isSafeInteger(size)||size<1)return {end:true};
+      firstRow=(target-1)*size+1;
+    }
+  }
+  const next=paginationButton(currentTable,target??(goFirst?'first':'next'));
+  if (!next) return {end:true};
   if(prior){
     const position=indexPosition(currentTable,currentRows.length);
     const positionKey=p=>JSON.stringify([p.range?.first,p.range?.last,p.range?.total,p.pageNumber,
       p.atStart,p.atEnd,p.filterState,p.conflict]);
     if(positionKey(prior)!==positionKey(position))throw Error('Posisi atau filter daftar berubah sebelum halaman dipindahkan.');
   }
-  const goFirst=selected.advance==='first';
   let rowsRefreshed=false,lastSnapshot='',stableSince=0;
   const observer=prior?new MutationObserver(changes=>{
     if(changes.some(change=>{
@@ -537,6 +588,7 @@ export async function visibleTables(selected) {
   }):null;
   observer?.observe(currentTable,{subtree:true,characterData:true,childList:true});
   try {
+    if (selected.advanceDeadline && Date.now()>=selected.advanceDeadline) return {loading:true};
     next.click();
     const longerWait=selected.workTab===true && selected.previewIndex && prior && selected.scope?.source==='sptdaftar';
     const deadline=Date.now()+(longerWait?120000:5000);
@@ -560,8 +612,8 @@ export async function visibleTables(selected) {
       if(prior) {
         if(position.filterState!==prior.filterState)throw Error('Filter daftar berubah saat berpindah halaman.');
         const rangeMoved=prior.range && position.range && position.range.total===prior.range.total &&
-          position.range.first===(goFirst?1:prior.range.last+1) && position.range.first!==prior.range.first;
-        const pageMoved=prior.pageNumber && position.pageNumber===(goFirst?1:prior.pageNumber+1) && position.pageNumber!==prior.pageNumber;
+          position.range.first===firstRow && position.range.first!==prior.range.first;
+        const pageMoved=prior.pageNumber && position.pageNumber===(target??(goFirst?1:prior.pageNumber+1)) && position.pageNumber!==prior.pageNumber;
         const checked=checkScope(rows,changed.labels,table);
         if(checked.loading || position.conflict || (prior.range? !rangeMoved: Boolean(position.range)) ||
             (prior.pageNumber? !pageMoved: Boolean(position.pageNumber)) ||
@@ -571,15 +623,15 @@ export async function visibleTables(selected) {
         const snapshot=JSON.stringify([rows,position]);
         if(snapshot!==lastSnapshot || !stableSince){lastSnapshot=snapshot;stableSince=Date.now();continue;}
         if(Date.now()-stableSince<240)continue;
-        return {...checked,position,canAdvance:!!nextButton(table)};
+        return {...checked,position,canAdvance:!!paginationButton(table)};
       } else if(!rowsChanged)continue;
       if(selected.scope){
         const checked=checkScope(rows,changed.labels,table);
         if(checked.loading)continue;
-        return {...checked,canAdvance:!!nextButton(table)};
+        return {...checked,canAdvance:!!paginationButton(table)};
       }
       if(!sameOwner(rows,selected.owner)) throw new Error('NPWP tampilan berubah. Halaman berikut tidak ditambahkan.');
-      return {rows,canAdvance:!!nextButton(table)};
+      return {rows,canAdvance:!!paginationButton(table)};
     }
     if(longerWait)return {loading:true};
   } finally { observer?.disconnect(); }

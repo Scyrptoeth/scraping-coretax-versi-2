@@ -7,6 +7,7 @@ import {createPackage,readPackage} from '../extension/archive/package.js';
 import {decodeText,readZip} from '../extension/archive/zip.js';
 import {indexPackage} from '../extension/analisis/model.js';
 import {buildIndex} from '../extension/analisis/kkp-index.js';
+import {sourceLabel} from '../extension/analisis/display-fields.js';
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fixtures=process.env.VERITAX_FIXTURES;
@@ -37,15 +38,28 @@ try{
     await page.getByText('Konsisten · Seluruh sidik jari yang diperiksa cocok.').waitFor();
     await page.getByRole('navigation').getByRole('button',{name:'Kertas Kerja',exact:true}).click();
     await page.getByRole('button',{name:'KKP',exact:true}).click();
+    await page.locator('#crumb').filter({hasText:/^Kertas Kerja › KKP$/}).waitFor();
     await page.getByLabel('Tahun pajak',{exact:true}).selectOption(year);
     const directory=page.getByRole('region',{name:'Daftar indeks KKP'});
     await directory.waitFor();
+    assert.equal(await page.locator('#crumb').textContent(),'Kertas Kerja › KKP');
     assert.equal(await directory.locator('button[aria-controls="kkp-current"]').count(),index.groups.length);
     await directory.getByRole('region',{name:'Keluaran'}).getByRole('button',{name:'JD · Jadwal pemeriksaan'}).waitFor();
     const indexButton=directory.getByRole('button').filter({has:page.getByText(group.title,{exact:true})});
     await indexButton.focus();
-    await indexButton.press('Enter');
+    assert.ok(await indexButton.evaluate(button=>document.activeElement===button));
+    await page.keyboard.press('Enter');
     assert.equal(await indexButton.getAttribute('aria-pressed'),'true');
+    const workpaper=page.locator('#kkp-current'), heading=workpaper.getByRole('heading',{name:group.ref+' · '+group.title,exact:true});
+    await page.waitForFunction(()=>document.activeElement?.id==='kkp-current-title',undefined,{timeout:5000});
+    assert.ok(await heading.evaluate(el=>document.activeElement===el));
+    const exportActions=workpaper.getByRole('group',{name:'Ekspor KKP',exact:true});
+    const [tableArea,singleExport,fullExport]=await Promise.all([
+      workpaper.getByRole('table',{name:'Pengujian per indeks',exact:true}).boundingBox(),
+      exportActions.getByRole('button',{name:'Excel KKP ini',exact:true}).boundingBox(),
+      exportActions.getByRole('button',{name:'Excel semua KKP',exact:true}).boundingBox()
+    ]);
+    assert.ok(singleExport.y<tableArea.y&&fullExport.y<tableArea.y,'Exports must appear before the workpaper table');
     await page.getByRole('button',{name:'Kembali ke daftar indeks',exact:true}).click();
     assert.ok(await indexButton.evaluate(b=>b===document.activeElement));
     await page.getByLabel('Pilih indeks KKP').selectOption(group.key);
@@ -61,6 +75,34 @@ try{
       const currency=index.groups.find(g=>g.key==='BADAN/B').support.find(row=>row.Kode==='PKP').Satuan;
       assert.equal(xml.includes('ROUNDDOWN('),currency==='IDR');
       assert.ok(xml.includes('FiscalNetIncomeAfterTax'));
+      await page.getByLabel('Pilih indeks KKP').selectOption(group.key);
+    }
+    if(name==='CONTOH-paket-DEMO-FIKTIF.zip'){
+      await page.getByLabel('Tahun pajak',{exact:true}).selectOption('2025');
+      await page.getByLabel('Pilih indeks KKP').selectOption('UNIFIKASI/G.2.1');
+      const source=table.getByRole('cell',{name:/Pasal pajak \/ Dasar pengenaan pajak/}).first();
+      await source.waitFor();
+      assert.doesNotMatch(await table.innerText(),/TaxArticle|TaxBase/);
+      await source.locator('..').getByRole('button',{name:'Buka',exact:true}).click();
+      const review=page.getByRole('dialog');
+      await review.getByText(/Sumber · .*Pasal pajak \/ Dasar pengenaan pajak/).waitFor();
+      assert.doesNotMatch(await review.innerText(),/TaxArticle|TaxBase/);
+      await page.keyboard.press('Escape');
+      const raw=await readZip(await download('Excel KKP ini'));
+      assert.match(decodeText(raw.get('xl/worksheets/sheet1.xml').data),/TaxArticle \/ TaxBase/);
+      await page.getByLabel('Tahun pajak',{exact:true}).selectOption('2024');
+      const annual=buildIndex(pkg,'2024').groups.find(g=>g.key==='BADAN/B.1').lines[0];
+      for(const [key,expected] of [['PPN/N.5','0'],['BADAN/B.1.4',annual.amount.toLocaleString('id-ID')]]){
+        await page.getByLabel('Pilih indeks KKP').selectOption(key);
+        await table.getByRole('button',{name:'Buka',exact:true}).first().click();
+        const dialog=page.getByRole('dialog'),values=dialog.locator('dl[aria-label="Nilai pada isian sumber"] dd');
+        await dialog.getByText('Rujukan asli dalam paket',{exact:true}).click();
+        await values.first().waitFor();
+        assert.deepEqual(await values.allTextContents(),[expected]);
+        if(key==='BADAN/B.1.4')await dialog.getByText('Menurut SPT/WP · Tidak tersedia',{exact:true}).waitFor();
+        await page.keyboard.press('Escape');
+      }
+      await page.getByLabel('Tahun pajak',{exact:true}).selectOption(year);
       await page.getByLabel('Pilih indeks KKP').selectOption(group.key);
     }
     if(op){
@@ -102,8 +144,26 @@ try{
     await page.getByRole('table',{name:'Dokumen indeks terpilih'}).getByText('DOK.1').waitFor();
     await table.getByRole('button',{name:'Buka'}).first().click();
     await dialog.getByLabel('Nilai setelah pengujian').fill(String(tested));
-    await dialog.getByLabel('Gunakan rujukan dokumen terkait').selectOption('1');
     await dialog.getByLabel('Penjelasan hasil uji').fill('Selisih pengujian fiktif.');
+    const entry=pkg.entries.find(e=>e.path===line.source.split(' · ')[0]);
+    assert.ok(entry,'Expected an exact package entry for this workpaper amount');
+    await dialog.getByText('Rujukan asli dalam paket',{exact:true}).click();
+    const cited=dialog.locator('dl[aria-label="Nilai pada isian sumber"] dd');
+    await cited.first().waitFor();
+    assert.equal(await cited.count(),1,'Show the cited value before opening the source table');
+    assert.equal(await cited.textContent(),line.amount.toLocaleString('id-ID',{maximumFractionDigits:20}));
+    assert.equal(await dialog.locator('dl[aria-label="Nilai pada isian sumber"] dt[title]').count(),0,'Do not expose internal field names as tooltips');
+    const original=dialog.getByText(sourceLabel(entry.path),{exact:true});
+    assert.equal(await original.count(),1,'The exact source file must be available inside the review dialog');
+    await original.click();
+    const response=original.locator('..');
+    await response.getByRole('columnheader',{name:'Halaman pengambilan'}).first().waitFor();
+    assert.equal(await response.locator('pre').count(),0);
+    assert.ok(!(await dialog.innerText()).includes(entry.path),'Keep the package path out of the reader');
+    assert.equal(await dialog.getByLabel('Nilai setelah pengujian').inputValue(),String(tested));
+    assert.equal(await dialog.getByLabel('Penjelasan hasil uji').inputValue(),'Selisih pengujian fiktif.');
+    await dialog.getByText('Rujukan asli dalam paket',{exact:true}).click();
+    await dialog.getByLabel('Gunakan rujukan dokumen terkait').selectOption('1');
     await dialog.getByLabel('Nama penguji').fill('Petugas Fiktif');
     await dialog.getByLabel('Klasifikasi hasil yang berbeda').selectOption('verified');
     await dialog.getByRole('button',{name:'Simpan hasil uji'}).click();
@@ -150,7 +210,8 @@ try{
     await page.getByRole('heading',{name:'Kertas Kerja Analisis',exact:true}).waitFor();
     await page.getByRole('searchbox',{name:'Cari di tabel Daftar temuan'}).fill('EVID-FIKTIF-025');
     await page.getByRole('table',{name:'Daftar temuan'}).getByRole('button',{name:'Buka',exact:true}).click();
-    await dialog.getByText(saved.sumber,{exact:true}).waitFor();
+    await dialog.getByText(/^Induk SPT · PPh Badan .*Bukti pengujian DOK\.1 · Perincian uji · EVID-FIKTIF-025$/).waitFor();
+    assert.ok(!(await dialog.innerText()).includes(saved.sumber));
     await dialog.getByRole('button',{name:'Tutup',exact:true}).click();
     await page.locator('#role').selectOption('AR');await page.getByRole('button',{name:'Berita acara',exact:true}).click();
     await page.getByRole('button',{name:'SP2DK baru'}).click();
@@ -209,7 +270,26 @@ try{
   await selected.getByText('Belum diuji',{exact:true}).waitFor();
   const cleared=JSON.parse(await download('Unduh berkas kerja'));
   assert.equal(cleared.rows.length,0);assert.equal(cleared.clearedRows.length,1);
-  assert.equal(cleared.auditLog.at(-1).action,'reset');assert.deepEqual(errors,[]);
+  assert.equal(cleared.auditLog.at(-1).action,'reset');
+  const demo=await readPackage(await readFile(join(fixtures,'CONTOH-paket-DEMO-FIKTIF.zip')));
+  const omitted=indexPackage(demo).forms.find(f=>f.type==='PPN'&&f.period==='2025-12'&&f.latest).parts.get('induk').path;
+  const partial=Buffer.from(await (await createPackage({meta:demo.manifest,entries:demo.entries.filter(e=>e.path!==omitted)})).arrayBuffer());
+  const partialHash=(await readPackage(partial)).report.manifestHash;
+  const menu=page.getByRole('navigation',{name:'Bagian aplikasi'});
+  await menu.getByRole('button',{name:'Muat paket',exact:true}).click();
+  await page.locator('#filePkg').setInputFiles({name:'cakupan-sebagian.zip',mimeType:'application/zip',buffer:partial});
+  await page.waitForFunction(hash=>document.getElementById('taxpayer')?.value===hash,partialHash);
+  await menu.getByRole('button',{name:'Kertas Kerja',exact:true}).click();
+  await page.getByRole('button',{name:'KKP',exact:true}).click();
+  await page.locator('#crumb').filter({hasText:/^Kertas Kerja › KKP$/}).waitFor();
+  await page.getByLabel('Tahun pajak',{exact:true}).selectOption('2025');
+  await page.getByText('1 masa dari 1 jenis SPT masih memerlukan pemeriksaan induk versi terakhir.',{exact:true}).waitFor();
+  const coverage=page.getByRole('table',{name:'Induk SPT terakhir yang belum terkonfirmasi',exact:true});
+  assert.equal(await coverage.isVisible(),false);
+  await page.getByText('Lihat masa dan sumber daftar',{exact:true}).click();
+  const missingCells=await coverage.getByRole('row').last().getByRole('cell').allTextContents();
+  assert.deepEqual(missingCells,['PPN','12','11','2025-12','Daftar SPT dilaporkan']);
+  assert.deepEqual(errors,[]);
   const families=[...checks].filter(k=>k.includes('/')).length;
   console.log('PASS: four reference packages, '+families+' index families, B-8 and B-17 without an annual return, documented correction, revision, Excel, workfile, KKA, SP2DK and a separate Pasal 22 package with a cancelled slip.');
 }finally{

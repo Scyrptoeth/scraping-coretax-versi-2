@@ -1,17 +1,30 @@
 import {differences,payloads,worksheet} from './model.js';
+import {completeView} from '../app-spt-snapshots.js';
+import {displayedVatInvoice,isDisplayedVatInvoice} from './vat-invoice.js';
 
 const numberFields=['DocumentNumber','TaxInvoiceNumber','InvoiceNumber','WithholdingSlipsNumber','WithholdingSlipNumber'];
 const fiscalFields={TaxBase:'DPP',OtherTaxBase:'DPP nilai lain',VAT:'PPN',STLG:'PPnBM',IncomeTax:'PPh'};
+const vatFields={TaxBase:'base',OtherTaxBase:'otherBase',VAT:'vat',STLG:'luxury'};
 
-function readGrid(entry){
+function invoiceEvidence(entry,row,displayed){
+  const snapshot=displayed?displayedVatInvoice(entry,row):null;
+  const number=displayed?(snapshot?.number?[snapshot.number.column,snapshot.number.value]:null):documentKey(row);
+  const fiscal=Object.fromEntries(Object.entries(vatFields).map(([code,field])=>[code,
+    displayed?snapshot?.[field]:Number.isFinite(row?.[code])?{column:code,value:row[code]}:null]));
+  return {number,fiscal};
+}
+
+function readGrid(entry,compareVat){
   if(!entry)return null;
   const rows=[];
-  let complete=entry.cap?.lengkap===true;
+  const displayed=compareVat&&isDisplayedVatInvoice(entry);
+  let complete=displayed?completeView(entry):entry.cap?.lengkap===true;
   for(const [i,page] of (entry.pages||[]).entries()){
-    if(page?.IsSuccessful===false){complete=false;continue;}
+    if(page?.IsSuccessful===false||page?.Errors?.length){complete=false;continue;}
     const body=page?.Payload??page,table=Array.isArray(body)?body:body?.Data??body?.rows;
     if(!Array.isArray(table))return null;
-    table.forEach((value,j)=>rows.push({value,location:entry.path+' · halaman '+(i+1)+', baris '+(j+1)}));
+    table.forEach((value,j)=>rows.push({value,location:entry.path+' · halaman '+(i+1)+', baris '+(j+1),
+      ...(compareVat?{invoice:invoiceEvidence(entry,value,displayed)}:{})}));
   }
   const expected=[entry.cap?.baris,entry.cap?.total,...(entry.pages||[]).map(p=>p?.Payload?.TotalRecords)];
   if(!entry.pages?.length||expected.some(n=>Number.isFinite(n)&&n!==rows.length))complete=false;
@@ -32,7 +45,7 @@ function documentKey(value){
 function indexed(grid){
   const byId=new Map(),unknown=[],fields=new Set();
   for(const row of grid?.rows||[]){
-    const key=documentKey(row.value);
+    const key=row.invoice?row.invoice.number:documentKey(row.value);
     if(!key){unknown.push(row);continue;}
     const [field,id]=key;fields.add(field);
     if(!byId.has(id))byId.set(id,[]);
@@ -43,12 +56,13 @@ function indexed(grid){
 
 function amount(grid,field){
   if(!grid)return {total:null,count:0};
-  const values=grid.rows.map(r=>r.value?.[field]).filter(Number.isFinite);
+  const values=grid.rows.map(r=>r.invoice?r.invoice.fiscal[field]?.value:r.value?.[field]).filter(Number.isFinite);
   return {total:values.length===grid.rows.length&&(values.length||grid.complete)?values.reduce((s,v)=>s+v,0):null,count:values.length};
 }
 
 export function compareSptPart(part,previous,current){
-  const before=readGrid(previous),after=readGrid(current);
+  const compareVat=[previous,current].some(entry=>entry?.cap?.konteks?.bagian===part&&isDisplayedVatInvoice(entry));
+  const before=readGrid(previous,compareVat),after=readGrid(current,compareVat);
   const declared=[previous,current].map(e=>e?.cap?.konteks?.jenisBagian).filter(Boolean);
   const tabular=(before!==null||after!==null)&&(!previous||before!==null)&&(!current||after!==null);
   const isGrid=part!=='induk'&&!part.endsWith('-total')&&(declared.includes('grid')||(!declared.length&&tabular));
@@ -64,7 +78,8 @@ export function compareSptPart(part,previous,current){
     else if(!grid.complete)notes.push(side+' · cakupan tabel belum dapat dipastikan.');
     for(const row of index.unknown)unpaired(side,row,null,'Nomor dokumen kosong, tidak dikenali, atau saling bertentangan.');
   }
-  let added=0,removed=0,changed=0,matched=0;
+  let added=0,removed=0,changed=0,matched=0,comparableAmounts=0,unavailableAmounts=0;
+  if(compareVat)notes.push('Untuk cuplikan faktur PPN, perbandingan memeriksa DPP, DPP nilai lain, PPN dan PPnBM. Nominal belum sebanding berarti angkanya terbaca pada satu versi saja.');
   for(const key of new Set([...left.byId.keys(),...right.byId.keys()])){
     const old=left.byId.get(key)||[],now=right.byId.get(key)||[];
     if(old.length>1||now.length>1){
@@ -75,9 +90,15 @@ export function compareSptPart(part,previous,current){
     const refs={'Sumber sebelumnya':a?.location,'Sumber sekarang':b?.location};
     if(a&&b){
       matched++;
-      const fields=differences(a.value,b.value);
+      const fields=compareVat?Object.keys(vatFields).flatMap(code=>{
+        const old=a.invoice.fiscal[code],current=b.invoice.fiscal[code];
+        if(!old||!current){if(old||current)unavailableAmounts++;return [];}
+        comparableAmounts++;
+        return old.value===current.value?[]:[{Isian:code,Sebelumnya:old.value,Sekarang:current.value,
+          'Sumber sebelumnya':a.location+' · '+old.column,'Sumber sekarang':b.location+' · '+current.column}];
+      }):differences(a.value,b.value);
       if(fields.length)changed++;
-      for(const field of fields)changes.push({Status:'Berubah',Dokumen:key,...field,...refs});
+      for(const field of fields)changes.push({Status:'Berubah',Dokumen:key,...field,...(compareVat?{}:refs)});
     }else{
       const other=a?after:before,hasUnknown=(a?right:left).unknown.length;
       if(!other?.complete||hasUnknown){
@@ -89,7 +110,7 @@ export function compareSptPart(part,previous,current){
     }
   }
   for(const [field,label] of Object.entries(fiscalFields)){
-    if(!grids.some(([,grid])=>grid?.rows.some(r=>r.value&&Object.hasOwn(r.value,field))))continue;
+    if(!grids.some(([,grid])=>grid?.rows.some(r=>r.invoice?r.invoice.fiscal[field]:r.value&&Object.hasOwn(r.value,field))))continue;
     const a=amount(before,field),b=amount(after,field);
     totals.push({Nominal:label,Isian:field,Sebelumnya:a.total,Sekarang:b.total,
       Selisih:before?.complete&&after?.complete&&a.total!==null&&b.total!==null?b.total-a.total:null,
@@ -97,7 +118,8 @@ export function compareSptPart(part,previous,current){
   }
   const summary={'Kolom nomor dokumen':[...new Set([...left.fields,...right.fields])].join(', ')||null,
     'Baris sebelumnya':before?before.rows.length:null,'Baris sekarang':after?after.rows.length:null,
-    'Dokumen berpasangan':matched,'Dokumen berubah':changed,'Dokumen baru':added,'Dokumen hilang':removed,'Baris perlu dicocokkan':unmatched.length};
+    'Dokumen berpasangan':matched,'Dokumen berubah':changed,'Dokumen baru':added,'Dokumen hilang':removed,'Baris perlu dicocokkan':unmatched.length,
+    ...(compareVat?{'Nominal sebanding':comparableAmounts,'Nominal belum sebanding':unavailableAmounts}:{})};
   return {kind:'grid',summary,changes,unmatched,totals,notes};
 }
 

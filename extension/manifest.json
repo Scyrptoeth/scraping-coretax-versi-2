@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Scraping Coretax Versi 2",
-  "version": "0.18.18",
-  "version_name": "0.18.18 • Uji luring",
+  "version": "0.18.37",
+  "version_name": "0.18.37",
   "description": "Mulai dari beranda Coretax, tarik sumber untuk satu NPWP dan periode pilihan, lalu periksa hasilnya di pemutar lokal.",
   "minimum_chrome_version": "116",
   "background": {"service_worker": "background.js", "type": "module"},

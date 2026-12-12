@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {indexPackage} from '../extension/analisis/model.js';
 import {eventsFor,linksFor} from '../extension/analisis/advanced-dashboard.js';
+import {profileSections} from '../extension/analisis/profile.js';
 
 const entry=(path,...data)=>({path,cap:{lengkap:true},pages:[{Payload:{Data:data}}]});
 const pkg=entries=>indexPackage({manifest:{wp:{nama:'Contoh'}},entries});
@@ -14,9 +15,12 @@ test('timeline uses SPT tax year apart from calendar dates and excludes cancelle
       {ReturnDate:'2025-02-12',TaxPeriodCode:'12122024',ReturnSheetModel:'Amendment'}),
     entry('bukubesar/2025-01.json',{AccountingTypeCode:'TaxNotice',PostingDate:'2025-01-19',ReferenceNumber:'t1',PeriodCode:'01012025'},
       {AccountingTypeCode:'TaxNotice',IsCancelled:true,PostingDate:'2025-01-19',ReferenceNumber:'cancelled',PeriodCode:'01012025'}),
-    entry('profil/dokumen.json',{DocumentDate:'0001-01-01',DocumentTitle:'invalid'})
+    entry('profil/dokumen.json',{DocumentDate:'0001-01-01',DocumentTitle:'invalid'},
+      {'TANGGAL DOKUMEN':'04/02/2025','JUDUL DOKUMEN':'Surat uji','NOMOR DOKUMEN':'0017'})
   ]);
-  const events=eventsFor(p,'2025');assert.deepEqual(events.map(e=>e.Tanggal),['2012-06-18','2025-01-19','2025-02-02','2026-03-01']);
+  const events=eventsFor(p,'2025');assert.deepEqual(events.map(e=>e.Tanggal),['2012-06-18','2025-01-19','2025-02-02','2025-02-04','2026-03-01']);
+  assert.deepEqual(events[3],{Tanggal:'2025-02-04',Kelompok:'Dokumen',Peristiwa:'Surat uji','Tahun pajak':null,
+    Rujukan:'0017','Berkas sumber':'profil/dokumen.json'});
   assert.equal(events.at(-1).Kelompok,'SPT melewati tanggal pada sumber');assert.equal(events.at(-1).Rujukan,'A');
 });
 
@@ -35,4 +39,25 @@ test('relationship map uses latest unambiguous VAT, top six ranked partners, dat
   assert.match(linked[0]['Berkas sumber'],/pihak-terkait.json\nspt\/PPN/);
   assert.equal(links.filter(r=>r.Jenis==='Pemasok').length,0);assert.equal(links.find(r=>r.Jenis==='Pemotong')['Dasar pengenaan'],0);
   assert.doesNotMatch(JSON.stringify(links),/Kedaluwarsa|DUP1|DUP2|OLD/);
+});
+
+test('visible withholding reports link issuers to the correct taxpayer and year and retain missing amounts',()=>{
+  const owner='0000000000000021',issuer='0000000000000045',other='0000000000000055';
+  const path='bukti-potong-lawan/2025/BPPU.json';
+  const row={'NPWP Penerima Penghasilan':owner,'Masa Pajak':'Januari 2025',
+    'Nomor Bukti Pemotongan/Pemungutan':'SIMULASI-1','NPWP Pemotong':issuer};
+  const source=entry(path,row,
+    {...row,'Nomor Bukti Pemotongan/Pemungutan':'SIMULASI-2','NPWP Pemotong':other,
+      'Nama Pemotong':'Pemotong contoh','Dasar Pengenaan Pajak (Rp)':'1.234,50','Pajak Penghasilan (Rp)':'0'},
+    {...row,'NPWP Penerima Penghasilan':other,'NPWP Pemotong':other},
+    {...row,'Masa Pajak':'Januari 2024','NPWP Pemotong':other});
+  source.cap={...source.cap,sumber:'bplawan',konteks:{npwp:owner,tahun:2025,jenis:'BPPU'}};
+  const p=indexPackage({manifest:{wp:{nama:'Contoh',npwp:owner}},entries:[source]});
+  const partners=linksFor(p,'2025').filter(row=>row.Jenis==='Pemotong');
+  assert.deepEqual(partners.map(row=>[row.Identitas,row.Dokumen,row['Dasar pengenaan'],row['Berkas sumber']]),
+    [[other,1,1234.5,path],[issuer,1,null,path]]);
+  assert.equal(linksFor(p,'2024').some(row=>row.Jenis==='Pemotong'),false);
+  const profile=profileSections(p).find(section=>section.id==='relasi').rows;
+  assert.deepEqual(profile.map(row=>[row.NPWP,row.Dokumen,row['Dasar pengenaan'],row['Pajak pada dokumen'],row['Berkas sumber']]),
+    [[issuer,1,null,null,path],[other,1,1234.5,0,path]]);
 });

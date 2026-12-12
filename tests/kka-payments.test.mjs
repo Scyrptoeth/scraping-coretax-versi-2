@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {kkaFigures} from '../extension/analisis/kka-figures.js';
 import {ledgerPageCountProven,monthIsComplete} from '../extension/analisis/temporary-findings-installments.js';
+import {finishHomeTable,homeDigest,homeRowStamp} from '../extension/app-home-coverage.js';
 
 const owner='0000000000000027',year='2025',month='11',code='11112025';
 function payment(id,amount=15,overrides={}){
@@ -57,6 +58,48 @@ test('visible payment rows support an identified subtotal in an exclusive period
   assert.ok(observed[3].includes(own.path));
   assert.equal(report([ledger([[visible,visible]])]).observed,undefined);
   assert.equal(report([own,ledger([[payment('native')]],{annual:true})]).observed,undefined);
+});
+
+test('verified Coretax tables cover the payment window only when every intersecting month is present',async()=>{
+  const names='Januari Februari Maret April Mei Juni Juli Agustus September Oktober November Desember'.split(' ');
+  const context=await homeDigest([owner,'simulasi buku besar']);
+  async function table(slot,label,code,amount){
+    const row={'Nomor Transaksi':'TX-'+slot,Referensi:'BPN-'+slot,'Jenis Pencatatan':'Pembayaran','Masa Pajak':label,
+      'Tanggal Transaksi':'15-03-2025',Jumlah:amount,Dibatalkan:'Tidak','Mata Uang':'IDR'};
+    const rows=amount===null?[]:[row],count=rows.length,columns=Object.keys(row);
+    const scope={kodeMasa:code,lingkupMasaTerkonfirmasi:true,transaksiDibatalkan:'No',filterLain:false,barisMasaBelumDikonfirmasi:0,
+      masaTidakDikenali:0,diLuarPeriode:0,jumlahHalaman:1,barisSumber:count,totalTampilan:count,rentangUtuh:true,filterAktif:true,kosongPadaSumber:!count,
+      buktiTabel:{versi:1,sumber:'bb',npwp:owner,konteksWp:context,halaman:[{dari:count,sampai:count,total:count,
+        filterAktif:true,sidikBaris:await homeRowStamp(rows,columns)}]}};
+    const selection={jenis:'rincian',ikutkanBatal:false,filterPembatalanSumber:'aktif',filterLainPadaSumber:false,
+      cakupanOpsi:'sesuai',barisSumber:count,barisTersimpan:count,tidakDiketahui:0,konflikStatus:0,batalDilewati:0};
+    const entry={path:'bukubesar/2025-'+slot+'.json',pages:[{Payload:{Data:rows,...(!count?{TotalRecords:0}:{})}}],
+      cap:{sumber:'bb',baris:count,catatan:[],konteks:{npwp:owner,tahun:year,...(slot.length===2?{masa:Number(slot)}:{kodeMasa:code})},
+        halamanSumber:[{metode:'Dari beranda Coretax',baris:count,pemilihanBukuBesar:selection,
+          pencocokan:{columns,morePagesAvailable:false,...(!count?{nolPadaSumber:true}:{}),dariBeranda:scope}}]}};
+    await finishHomeTable(entry);
+    assert.equal(entry.cap.lengkap,true);
+    return entry;
+  }
+  const months=await Promise.all(names.map((name,index)=>{
+    const month=String(index+1).padStart(2,'0');return table(month,name+' 2025',month+month+'2025',index===11?null:'1.000,00');
+  }));
+  const special=await table('03072025','Maret - Juli 2025','03072025','88,00');
+  const end='2025-12-31T13:00:00Z';
+  const covered=report([...months,special],[],end);
+  assert.equal(covered.full[1],11088);assert.equal(covered.observed,undefined);
+  assert.match(covered.full[3],/12 dari 12 bulan kalender terkonfirmasi/);
+  assert.match(covered.full[3],/bukubesar\/2025-03072025\.json/);
+  const gap=report([...months.filter(e=>!e.path.endsWith('-06.json')),special],[],end);
+  assert.equal(gap.full[1],null);assert.equal(gap.observed[1],10088);
+  assert.match(gap.observed[3],/11 dari 12 bulan kalender terkonfirmasi.*2025-06/);
+  const rolling=report([...months,special],[],'2025-12-30T13:00:00Z');
+  assert.equal(rolling.full[1],null);assert.equal(rolling.observed[1],11088);
+  assert.match(rolling.full[3],/12 dari 13 bulan kalender terkonfirmasi.*2024-12/);
+  const duplicate=structuredClone(special);
+  Object.assign(duplicate.pages[0].Payload.Data[0],{'Nomor Transaksi':'TX-01',Referensi:'BPN-01'});
+  const ambiguous=report([...months,duplicate],[],end);
+  assert.equal(ambiguous.full[1],null);assert.equal(ambiguous.observed,undefined);
 });
 
 test('a page-size sentinel needs contiguous offsets and an explicit end',()=>{

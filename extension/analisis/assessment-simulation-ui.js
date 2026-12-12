@@ -1,6 +1,7 @@
 import {assessmentOutput,assessmentSheets} from './assessment-simulation.js';
 import {printOutput} from './drafts.js';
 import {assessmentDateField} from './sanksi.js';
+import {sourceText} from './display-fields.js';
 import {box,button,card,dataTable,el,exportSheets} from './ui.js';
 
 export function renderAssessmentSimulation(target,state,work,index){
@@ -11,7 +12,7 @@ export function renderAssessmentSimulation(target,state,work,index){
     [wp.nama,wp.npwp,year].filter(Boolean).join(' · '),...output.notes],tables:sheets.map(s=>({title:s.name,rows:s.rows}))}));
   const panel=card('Simulasi ketetapan',el('p','Tahun pajak '+year),
     assessmentDateField(work,year,state.repaint),box('toolbar',excel,print,button('Buka simulasi sanksi manual',()=>state.go('kerja','sim'))),
-    ...output.notes.map(note=>el('p',note,'hint')));
+    ...output.notes.map(note=>el('p',sourceText(note),'hint')));
   const heading=panel.querySelector('h2');heading.id='assessment-simulation-title';heading.tabIndex=-1;
   target.append(panel,card('Ringkasan per jenis pajak',dataTable(output.lines,{name:'Ringkasan simulasi ketetapan',wp,
     empty:'Paket dan hasil uji tahun ini belum memuat dasar simulasi yang didukung.'})));

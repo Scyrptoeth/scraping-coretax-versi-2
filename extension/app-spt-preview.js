@@ -23,8 +23,8 @@ export async function findSubmittedTab(ext,wp,chosen,checkpoint){
   return null;
 }
 
-export async function readSubmittedPreview(ext,tab,wp,{checkpoint,limit,onPage,workTab,onLoading}){
-  const directory=await sptDirectory(ext,tab.id,wp,{previewIndex:true,expectedUrl:tab.url,workTab,checkpoint,onLoading});
+export async function readSubmittedPreview(ext,tab,wp,{checkpoint,limit,onPage,workTab,onLoading,indexLinks=false}){
+  const directory=await sptDirectory(ext,tab.id,wp,{previewIndex:true,expectedUrl:tab.url,workTab,checkpoint,onLoading,indexLinks});
   const seenRows=new Set(),report={pages:0,rows:0,total:null,fromFirst:false,toLast:false,filtered:false,note:''};
   let previous=null,rechecks=0;
   try{
@@ -51,10 +51,15 @@ export async function readSubmittedPreview(ext,tab,wp,{checkpoint,limit,onPage,w
         return range||pageNumber?[]:['row:'+JSON.stringify(row)];
       });
       if(keys.some(k=>seenRows.has(k)))throw Error('Sebagian atau seluruh baris halaman ini telah muncul pada halaman sebelumnya.');
-      let next;
+      let next,interruption;
       if(workTab && canAdvance && report.pages+1<limit){
-        next=await directory.turn(index,true,true);
-        if(next.recheck){
+        try{next=await directory.turn(index,true,true);}
+        catch(error){
+          // The last verified page is still usable when waiting for its successor is interrupted.
+          if(error.code!=='STOP'&&!error.timedOut)throw error;
+          interruption=error;
+        }
+        if(next?.recheck){
           if(++rechecks>=3)throw Error('Isi halaman daftar belum stabil sebelum berpindah.');
           index=next;
           continue;
@@ -65,7 +70,8 @@ export async function readSubmittedPreview(ext,tab,wp,{checkpoint,limit,onPage,w
       if(!report.pages)report.fromFirst=position.atStart;
       report.pages++;report.rows+=rows.length;report.total=range?.total??null;report.filtered=position.filtered;
       await onPage({rows:ordered,columns:index.options.labels,ownerEvidence:index.data.ownerEvidence,indexScope:index.data.indexScope,
-        canAdvance,range,...(pageNumber?{pageNumber}:{})},report);
+        canAdvance,range,...(index.data.viewLinks?{viewLinks:index.data.viewLinks}:{}),...(pageNumber?{pageNumber}:{})},report,interruption?.code==='STOP');
+      if(interruption)throw interruption;
       report.toLast=position.atEnd;
       if(!canAdvance)break;
       if(report.pages>=limit)throw Error('Batas halaman pratinjau tercapai saat halaman berikutnya masih tersedia.');
@@ -76,6 +82,7 @@ export async function readSubmittedPreview(ext,tab,wp,{checkpoint,limit,onPage,w
   }catch(error){
     if(!report.pages)throw error;
     report.note=/chrome|tab id|https?:\/\/|frame/i.test(error.message)?'Tab sumber tidak lagi tersedia.':error.message;report.toLast=false;
+    if(error.timedOut)report.timedOut=true;
   }
   return report;
 }

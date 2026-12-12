@@ -1,7 +1,5 @@
-import {isRegisteredProbisCode,publicGuide,probisRequestKey} from '../probis-guide.js';
-import {checkIdentity,normalizeId} from '../app-data.js';
-import {annualBusinessCodes} from './profile.js';
-import {rowsOf} from './model.js';
+import {probisDocumentSource,publicGuide,probisRequestKey} from '../probis-guide.js';
+import {businessSource} from './business-source.js';
 import {buildSchedule} from './inspection-schedule.js';
 
 export const inspectionTypes=[['lengkap','Lengkap'],['terfokus','Terfokus'],['spesifik','Spesifik']];
@@ -66,17 +64,8 @@ export function targetOptions(index,scope){
     ...selected.map(key=>['SP2/'+key,'Cakupan SP2 · '+families.get(key)])];
 }
 export function registeredDocumentBusiness(pkg,year){
-  const owner=normalizeId(pkg?.manifest?.wp?.npwp);
-  if(!owner||pkg.report?.valid===false)return;
-  const entries=(pkg.entries||[]).filter(entry=>entry.cap?.sumber==='klu'||/(?:^|\/)profil\/klu\.json$/iu.test(entry.path));
-  if(!entries.length||entries.some(e=>e.cap?.lengkap!==true||normalizeId(e.cap?.konteks?.npwp)!==owner||e.pages?.some(p=>p?.IsSuccessful===false)))return;
-  const rows=entries.flatMap(rowsOf);
-  try{checkIdentity(rows,owner);}catch{return;}
-  const codes=new Set(annualBusinessCodes(rows,[String(year)],'').map(r=>r.KLU));
-  if(codes.size!==1)return;
-  const [code]=codes;
-  if(!isRegisteredProbisCode(code))return;
-  return {code,edition:'Registrasi Coretax'};
+  const guide=businessSource(pkg,year)?.guide;
+  if(guide)return {code:guide.code,edition:guide.edition};
 }
 export function suggestedRequests(index,scope,year,business,registered){
   const selected=validateDocumentScope(scope).taxes;
@@ -85,10 +74,9 @@ export function suggestedRequests(index,scope,year,business,registered){
     .map(([index,rule,name])=>({index,name,origin:{kind:'kkp',rule,index}}));
   const ref=business?.reference||registered;
   if(ref){
-    const guide=publicGuide(ref.code);
+    const guide=publicGuide(ref.code,ref.profile);
     for(const [id,name] of guide.documents){
-      result.push({index:'SP2/UMUM',name,probis:{klu:ref.code,edition:ref.edition,year:String(year),
-        procedure:guide.code,check:guide.check,document:id}});
+      result.push({index:'SP2/UMUM',name,probis:probisDocumentSource(ref,year,guide,id)});
     }
   }
   return result;
@@ -101,7 +89,8 @@ export function duplicateRequest(docs,candidate){
 }
 export function requestSource(d){
   if(d.probis){
-    const basis=d.probis.edition==='Registrasi Coretax'?'registrasi Coretax, edisi belum diketahui':d.probis.edition;
+    const edition=d.probis.edition;
+    const basis=edition.endsWith(' Coretax')?edition+', edisi belum diketahui':edition;
     return 'ProBis · '+d.probis.procedure+' · '+d.probis.klu+' ('+basis+') · '+d.probis.document;
   }
   if(d.origin){const key=ruleById.get(d.origin.rule)?.[0];return key==='SP2/UMUM'?'Saran umum SP2':'Saran KKP · '+key?.split('/')[1];}

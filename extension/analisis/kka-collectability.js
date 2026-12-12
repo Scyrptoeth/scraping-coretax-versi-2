@@ -8,12 +8,14 @@ import {packageLedger} from './profile.js';
 import {submittedReturnRows} from './profile-filing.js';
 import {generalProfile,profileDay,profileLoginDay} from './profile-overview.js';
 import {usesOtherCurrency} from './return-source.js';
+import {relatedParty} from './related-party.js';
 
 const title='L-11 Ketertagihan';
 const dayMs=86400000;
 const text=value=>typeof value==='string'&&/[^\s–—-]/.test(value)?value.trim():Number.isSafeInteger(value)?String(value):'';
 const paths=rows=>[...new Set(rows.filter(Boolean))].join(' · ');
 const label=status=>status===true?'Mendukung':status===false?'Tidak mendukung':'Belum dapat dinilai';
+const categoryFor=positive=>positive>=7?'Tinggi':positive>=5?'Sedang':'Rendah';
 const goodPage=page=>page&&page.IsSuccessful!==false&&!page.Errors?.length;
 const dateField=(row,...names)=>names.map(k=>profileDay(row[k])).find(Boolean)||'';
 
@@ -108,7 +110,7 @@ export function kkaCollectabilityAppendix(pkg,year,work,ability){
   const current=main.find(row=>dated(row,asOf));
   const bank=capture(pkg,'bank','profil/rekening-bank.json'),pbb=capture(pkg,'pbb','profil/tanah-bangunan.json');
   const banks=[...new Map(bank.rows.flatMap(row=>{
-    const number=text(row.BankAccountNumber??row.AccountNumber??row['Nomor Rekening']);
+    const number=text(row.BankAccountNumber??row.AccountNumber??row['Nomor Rekening Bank']??row['Nomor Rekening']);
     const name=text(row.BankName??row.BankCode??row['Nama Bank']);
     return number?[[JSON.stringify([name,number]),[name,number,row.source]]]:[];
   })).values()];
@@ -117,8 +119,10 @@ export function kkaCollectabilityAppendix(pkg,year,work,ability){
     return id?[[id,[id,row.TaxObjectName??row['Nama Objek Pajak']??null,row.source]]]:[];
   })).values()];
   const linked=capture(pkg,'pihak','profil/pihak-terkait.json');
-  const directors=linked.rows.filter(row=>/^C_LC_DI(?:_|$)|^Direksi$/i.test(String(row.RelatedPersonType??row['Jenis Pihak Terkait']))&&
-    Boolean(text(row.PersonName??row['Nama Pihak Terkait']))&&dated(row,asOf));
+  const directors=linked.rows.filter(row=>{
+    const party=relatedParty(row);
+    return (party.role==='Direksi'||/^C_LC_DI(?:_|$)/i.test(party.type))&&Boolean(text(party.name))&&dated(row,asOf);
+  });
   const types=new Set(profiles.map(row=>text(row.TaxpayerType).toLowerCase()).filter(Boolean));
   const person=types.size===1&&['ta001','orang pribadi'].some(t=>types.has(t))&&Boolean(owner);
   const activity=activities(pkg,info,asOf),ledger=ledgerEvidence(pkg);
@@ -152,13 +156,19 @@ export function kkaCollectabilityAppendix(pkg,year,work,ability){
     ['Kemampuan menutup pokok',canPay,payNote,'L-13 · Tabel 5.3']
   ];
   const positive=factors.filter(r=>r[1]===true).length,known=factors.filter(r=>r[1]!==null).length;
-  const category=known===factors.length?(positive>=7?'Tinggi':positive>=5?'Sedang':'Rendah'):'Belum dapat dinilai lengkap';
+  const maximum=positive+factors.length-known;
+  const lower=categoryFor(positive),upper=categoryFor(maximum);
+  const category=lower===upper?lower:'Belum dapat dinilai lengkap';
+  const basis=maximum>positive?[
+    ['Dasar indikasi','Jumlah faktor yang mendukung dapat berada pada rentang '+positive+'–'+maximum+' dari '+factors.length+'. '+
+      (lower===upper?'Kategori sama pada seluruh rentang.':'Kategori masih bergantung pada faktor yang belum dapat dinilai.')]
+  ]:[];
   const assessment=text(work.analysis?.collectability);
   const rows=[['Faktor','Penilaian'],...factors.map(([name,status])=>[name,label(status)]),
-    ['Indikasi dari data paket',category],...(assessment?[['Pertimbangan petugas',assessment]]:[])];
+    ['Indikasi dari data paket',category],...basis,...(assessment?[['Pertimbangan petugas',assessment]]:[])];
   const sourceRow=r=>[r.ReferenceNumber??r.Referensi,r.PeriodCode,r.RevenueCode,r['Berkas sumber']];
   const detail=[[title],['Tahun analisis',String(year)],['Keadaan menurut paket',asOf||null],['Indikasi dari data paket',category],
-    ['Faktor mendukung',positive,'Faktor dapat dinilai',known,'Faktor diperiksa',factors.length],
+    ['Faktor mendukung',positive,'Faktor dapat dinilai',known,'Faktor diperiksa',factors.length],...basis,
     ...(assessment?[['Pertimbangan petugas',assessment]]:[]),[],
     ['Faktor','Penilaian','Dasar','Berkas sumber'],...factors.map(([name,status,note,source])=>[name,label(status),note,source]),[],
     ['Angka pembanding pada Tabel 5.3'],['Uraian','Jumlah (Rp)','Berkas sumber atau dasar'],

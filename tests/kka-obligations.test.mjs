@@ -84,3 +84,76 @@ test('KKA L-4b withholds a prior filing position when the latest version, owners
   assert.equal(lookup(result,'PPN','2025-03'),undefined);
   assert.match(kkaObligationsAppendix({...packageData,report:{valid:false}},'2025').rows.at(-1)[0],/belum cukup/);
 });
+
+test('KKA L-4b reports PPh 21/26 snapshot amounts separately from positions on complete returns',()=>{
+  const linked='00000000-0000-4000-8000-000000000017';
+  const list=entry('spt/daftar.json','sptdaftar',[
+    record('original',pph21,'02022025'),record('amended',pph21,'02022025',{ReturnSheetModel:'Amendment 1'}),
+    record('stale',pph21,'03032025'),record('missing-latest',pph21,'03032025',{ReturnSheetModel:'Amendment 1'}),
+    record('foreign',pph21,'04042025'),record(undefined,pph21,'05052025'),record('failing',pph21,'06062025')
+  ]);
+  function snapshot(month,id,revision,balance,{npwp=owner,dariTautanDaftar=false}={}){
+    const data=[
+      [1,1,'Uraian'],[1,2,'Jumlah (Rp)'],
+      [2,1,'PPh Pasal 21 yang kurang (lebih) disetor (1-2-3)'],[2,2,balance],
+      [3,1,'PPh Pasal 26 yang kurang (lebih) disetor (1-2-3)'],[3,2,'0']
+    ].map(([Baris,Kolom,value])=>({Tabel:2,Baris,Kolom,'Isian pada formulir':value}));
+    const source=entry(`spt/PPH2126/2025-${month}/p0${revision}_${id}/induk.json`,'sptisi',data,npwp);
+    source.cap.lengkap=false;
+    Object.assign(source.cap.konteks,{cuplikanTampilan:true,bagian:'induk',
+      spt:{jenis:pph21,recordId:id,pemb:revision,masa:month+month+'2025',npwp,dariTautanDaftar}});
+    return source;
+  }
+  const amended=snapshot('02','amended',1,'12.345'),unidentified=snapshot('05',linked,0,'-100',{dariTautanDaftar:true});
+  const failed=snapshot('06','failing',0,'8');
+  failed.pages[0].Errors=['Gagal pada uji'];
+  const report=kkaObligationsAppendix(fixture([
+    list,snapshot('02','original',0,'999'),amended,snapshot('03','stale',0,'999'),
+    snapshot('04','foreign',0,'777',{npwp:other}),unidentified,failed
+  ]),'2025');
+  const section=report.workbook.rows.findIndex(row=>row[0]==='Rincian nominal cuplikan induk PPh 21/26');
+  assert.ok(section>=0);
+  const details=report.workbook.rows.slice(section+3);
+  assert.deepEqual(details.map(row=>row.slice(0,4)),[
+    ['2025-02',1,'PPh 21 · Kurang atau lebih bayar',12345],['2025-02',1,'PPh 26 · Kurang atau lebih bayar',0],
+    ['2025-05',0,'PPh 21 · Kurang atau lebih bayar',-100],['2025-05',0,'PPh 26 · Kurang atau lebih bayar',0]
+  ]);
+  assert.deepEqual(details[0].slice(4),['Tabel 2 · Baris 2 · Kolom 2 (Jumlah Rp)',amended.path]);
+  assert.deepEqual(lookup(report,'PPh 21/26','2025-02').slice(4,6),['Lihat nominal pada cuplikan induk',null]);
+  assert.deepEqual(report.rows.find(row=>row[0]==='Masa PPh 21/26 dengan nominal pada cuplikan induk'),
+    ['Masa PPh 21/26 dengan nominal pada cuplikan induk',2]);
+});
+
+test('KKA L-4b traces SPOP versions by exact NOP in scoped taxpayer records',()=>{
+  const pbb='LBT_LBTR',nop='011010000100001001',otherNop='011010000100001002';
+  const daftar=entry('spt/daftar.json','sptdaftar',[
+    record('normal',pbb,'01122025',{TaxObjectNumber:'01.10.100.001.000.0100-1',TaxObjectName:'Objek fiktif'}),
+    record('revision',pbb,'01122025',{NOP:nop,ReturnSheetModel:'Amendment 1'}),
+    record('unmatched',pbb,'01122025',{NOP:otherNop}),
+    record('ambiguous',pbb,'01122025',{NOP:otherNop,TaxObjectNumber:nop}),
+    record('incorrect-type',pbb,'01122025',{TaxObjectNumber:Number(nop)}),
+    record('foreign',pbb,'01122025',{NOP:nop,TaxpayerTIN:other}),
+    record('outside',pbb,'01122023',{NOP:nop})
+  ]);
+  const registry=entry('profil/tanah-bangunan.json','pbb',[
+    {NOP:nop},{TaxObjectNumber:otherNop,TaxpayerIdentificationNumber:other}
+  ]);
+  const foreignRegistry=entry('profil/tanah-bangunan-lain.json','pbb',[{NOP:otherNop}],other);
+  function objects(report){
+    const rows=report.workbook.rows,index=rows.findIndex(row=>row[0]==='Rincian SPOP per objek');
+    assert.ok(index>=0);
+    return rows.slice(index+3);
+  }
+  const report=kkaObligationsAppendix(fixture([daftar,registry,foreignRegistry]),'2025');
+  const detail=objects(report);
+  assert.equal(detail.length,5);
+  assert.deepEqual(detail[0],[2025,nop,'Objek fiktif','Normal','2025-03-03','2025-03-01',
+    'NOP cocok dengan registrasi','spt/daftar.json','profil/tanah-bangunan.json']);
+  assert.deepEqual(detail[1].slice(1,4),[nop,null,'Pembetulan 1']);
+  assert.deepEqual(detail[2].slice(6),['NOP belum ditemukan pada berkas registrasi','spt/daftar.json',null]);
+  assert.deepEqual(detail.slice(3).map(row=>[row[1],row[6]]),[[null,'NOP belum dapat diperiksa'],[null,'NOP belum dapat diperiksa']]);
+  assert.deepEqual(report.rows.slice(-2),[['Rekaman SPOP pada daftar pelaporan',5],['Rekaman SPOP dengan NOP yang cocok',2]]);
+  const without=kkaObligationsAppendix(fixture([daftar,foreignRegistry]),'2025');
+  assert.equal(objects(without)[0][6],'Registrasi objek belum tersedia');
+  assert.deepEqual(without.rows.at(-1),['Rekaman SPOP dengan NOP yang cocok',null]);
+});

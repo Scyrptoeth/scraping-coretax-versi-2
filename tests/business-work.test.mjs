@@ -4,7 +4,8 @@ import {businessSheets,validateBusiness} from '../extension/analisis/business-wo
 import {markEdit,mergeWork,planMerge} from '../extension/analisis/team-work.js';
 
 const pkg={manifest:{wp:{nama:'WP Fiktif',npwp:'0000000000000015'}},entries:[
-  {path:'profil/klu.json',pages:[{Payload:{Data:[{TradeClassificationCode:'01111',ActivityDescription:'Jagung',IsMainEconomicCode:true,ValidFrom:'2020-01-01'}]}}]}]};
+  {path:'profil/klu.json',cap:{sumber:'klu',lengkap:true,konteks:{npwp:'0000000000000015'}},
+    pages:[{Payload:{Data:[{TradeClassificationCode:'01111',ActivityDescription:'Jagung',IsMainEconomicCode:true,ValidFrom:'2020-01-01'}]}}]}]};
 const reference={code:'01111',edition:'2025'};
 const activity={kind:'WP dengan beberapa kegiatan',edition:'auto',activities:[{code:'61101',name:'Kegiatan A',amount:'99999999999999999'},
   {code:'01111',name:'Kegiatan B',amount:'400'}],evidence:'Buku kegiatan fiktif',conclusion:'Periksa kegiatan utama.'};

@@ -73,7 +73,7 @@ export function signedSumCell(terms, column, cached, roundTaxableIncome = false)
   if (!Array.isArray(terms) || !terms.length || terms.some(term => ![1, -1].includes(term.sign))) {
     throw new RangeError("Komponen rumus penjumlahan tidak sah.");
   }
-  const addresses = terms.map(term => addressOf(term.row, column));
+  const addresses = terms.map(term => addressOf(term.row, term.column ?? column));
   const sum = terms.map((term, i) => (term.sign < 0 ? "-" : i ? "+" : "") + addresses[i]).join("");
   const expression = roundTaxableIncome ? "MAX(0,ROUNDDOWN((" + sum + ")/1000,0)*1000)" : sum;
   return { [trustedFormula]: "IF(COUNT(" + addresses.join(",") + ")=" + terms.length + "," + expression + ',"")',

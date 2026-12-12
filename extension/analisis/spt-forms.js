@@ -1,12 +1,13 @@
 import {flatten,payloads,receiptFields,rowsOf,sptDay,submittedDay,typeNames,worksheet} from './model.js';
 import {amendmentSheets,compareSptPart} from './spt-amendment.js';
-import {box,button,card,dataTable,detail,el,exportSheets,notice,select,showDialog} from './ui.js';
+import {box,button,card,dataTable,detail,el,exportSheets,select,showDialog} from './ui.js';
 import {linkedPaymentGroups,packageLedger} from './profile.js';
 import {annualVat} from './annual-vat.js';
 import {monthlyWithholding} from './monthly-withholding.js';
 import {vatCoverage} from './vat-coverage.js';
+import {vatSnapshot} from './vat-snapshot.js';
 import {sourceAmount as formAmount,withholdingForm,withholdingPeriods,withholdingSections,withholdingSheetRows,withholdingSnapshot} from './withholding-forms.js';
-import {fieldLabel,fieldValue,presentRows,sourceLabel} from './display-fields.js';
+import {attachmentLabel,displayTableValue,fieldLabel,fieldPathLabel,fieldValue,presentRows,sourceLabel,sourceText} from './display-fields.js';
 import {sptChoice,sptField} from './spt-labels.js';
 
 const fields={
@@ -25,6 +26,9 @@ const numeric=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
 const versionName=f=>f.version?'Pembetulan '+f.version:'Normal';
 const main=f=>rowsOf(f.parts.get('induk'))[0] || {};
 const sortedParts=f=>[...f.parts.keys()].sort((a,b)=>a==='induk'?-1:b==='induk'?1:a.localeCompare(b,'id',{numeric:true}));
+const vatSnapshotRows=(form,wp)=>vatSnapshot(form,wp).map(field=>({
+  Isian:field.label,'Nilai (Rp)':field.value,'Letak isian':field.source,'Berkas sumber':field.path
+}));
 
 export function indicativeDates(forms,pkg) {
   const ledger=packageLedger(pkg);
@@ -89,7 +93,8 @@ export function financialPosition(f,wp) {
 export function partTitle(form,part){
   if(part==='induk')return 'Induk';
   const cap=form.parts.get(part)?.cap,name=cap?.konteks?.labelBagian||cap?.label?.split(' · ').at(-1);
-  return name && name.length<160 && !name.startsWith('SPT ') && !name.endsWith('.json') && name.toLowerCase()!==part?name:part.toUpperCase();
+  return name && name.length<160 && !name.startsWith('SPT ') && !/\.json\b/i.test(name) && name.toLowerCase()!==part?
+    name:attachmentLabel(form.type,part);
 }
 const labelPart=partTitle;
 export function emptyAnnexes(form){
@@ -174,7 +179,7 @@ function comparisonRows(rows){
   return rows.map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>{
     if(typeof value==='string'&&key.startsWith('Sumber')){
       const [path,...location]=value.split(' · ');
-      return [key,[sourceLabel(path),...location].join(' · ')];
+      return [key,[sourceLabel(path),...location.map(item=>/^[\w.\[\]]+$/.test(item)?fieldPathLabel(item,sptFieldLabel):sourceText(item))].join(' · ')];
     }
     if(key==='Kolom nomor dokumen'&&value)return [key,value.split(', ').map(sptFieldLabel).join(', ')];
     if(key==='Isian'&&value)return [key,sptFieldLabel(value)];
@@ -192,39 +197,73 @@ function header(f,pkg){
 }
 export function reportDateBasis(form) {
   return {ReturnDate:'Tanggal lapor pada daftar',ReceiptDate:'Tanggal penerimaan pada daftar',EnteredDate:'Tanggal perekaman pada daftar',
-    DateOfSubmit:'Tanggal submit pada daftar','Tanggal Penerimaan':'Tanggal penerimaan pada daftar',
-    'Tanggal Submit SPT':'Tanggal submit pada daftar','konteks.spt.tanggal':'Tanggal pada metadata formulir'}[form.reportDateField]||null;
+    DateOfSubmit:'Tanggal penyampaian pada daftar','Tanggal Penerimaan':'Tanggal penerimaan pada daftar',
+    'Tanggal Submit SPT':'Tanggal penyampaian pada daftar','konteks.spt.tanggal':'Tanggal yang tercatat pada formulir'}[form.reportDateField]||null;
 }
 export function formSheets(forms,pkg,raw=false) {
   const sheets=[];
   for(const f of forms){
     const prefix=f.type+' '+f.period+' P'+f.version;
     const potput=raw?null:withholdingForm(f,pkg.manifest.wp);
+    const vat=raw||pkg.report?.valid===false?[]:vatSnapshotRows(f,pkg.manifest.wp);
     for(const part of sortedParts(f)){
       const content=potput&&part==='induk'?withholdingSheetRows(potput):worksheet(partRows(f,part,raw));
-      sheets.push({name:prefix+' '+part,rows:[...header(f,pkg),['Bagian',labelPart(f,part)],['Sumber',f.parts.get(part).path],[],...content]});
+      const visible=part==='induk'&&vat.length?[['Angka pada cuplikan induk PPN'],...worksheet(vat),[]]:[];
+      sheets.push({name:prefix+' '+part,rows:[...header(f,pkg),['Bagian',labelPart(f,part)],['Sumber',f.parts.get(part).path],[],...visible,...content]});
     }
   }
   return sheets;
 }
 function plainTable(rows){
-  const table=el('table');
+  const table=el('table'),head=el('thead'),body=el('tbody');
   for(const [i,values] of rows.entries()){
-    const tr=el('tr');for(const v of values)tr.append(el(i===0?'th':'td',v??''));table.append(tr);
+    const tr=el('tr');
+    for(const v of values)tr.append(el(i===0?'th':'td',sourceText(v)??''));
+    (i===0?head:body).append(tr);
   }
+  table.append(head,body);
   return table;
+}
+function printLink(label,id){
+  const link=el('a',label);link.href='#'+id;
+  return link;
 }
 export function printSptList(rows,wp){
   const title='Daftar SPT',view=box('print-catalog spt-print-list',el('h1',title),
     el('p',[wp?.nama,wp?.npwp].filter(Boolean).join(' · ')),el('p',rows.length+' SPT pada pilihan ini'));
   if(rows.length){
     const keys=['Masa','Jenis','Versi','Nomor penerimaan dokumen','BPE','Nomor bukti penerimaan surat','Status nilai','Nilai pada induk','Tanggal lapor','Ketepatan'].filter(k=>rows.some(r=>Object.hasOwn(r,k)));
-    const data=rows.map(row=>keys.map(k=>{
-      const value=row[k];
-      if(k==='Masa')return periodTitle(value);
-      return typeof value==='number'?value.toLocaleString('id-ID'):value??'—';
+    const years=new Map();
+    for(const row of rows){
+      const year=/^\d{4}(?=-|$)/.exec(row.Masa)?.[0]??'';
+      if(!years.has(year))years.set(year,[]);
+      years.get(year).push(keys.map(key=>{
+        const value=row[key];
+        if(key==='Masa')return periodTitle(value);
+        return typeof value==='number'?value.toLocaleString('id-ID'):value??'—';
+      }));
+    }
+    const sections=[...years].map(([year,data])=>({
+      title:year?'Tahun '+year:'Tahun belum diketahui',id:'spt-print-'+(year||'tanpa-tahun'),data
     }));
-    view.append(plainTable([keys,...data]));
+    const contents='spt-print-contents',multiple=sections.length>1;
+    if(multiple){
+      const heading=el('h2','Daftar isi'),list=el('ul');
+      heading.id=contents;
+      for(const {title,id} of sections){
+        const item=el('li');item.append(printLink(title,id));list.append(item);
+      }
+      view.append(heading,list);
+    }
+    for(const {title,id,data} of sections){
+      if(multiple){
+        const heading=el('h2',title),back=el('p');
+        heading.id=id;
+        back.append(printLink('Kembali ke daftar isi',contents));
+        view.append(box('spt-print-year',heading,back));
+      }
+      view.append(plainTable([keys,...data]));
+    }
   }
   printCatalog(view);
 }
@@ -241,8 +280,15 @@ function printForms(forms,pkg) {
     for(const part of sortedParts(f)){
       const potput=part==='induk'?withholdingForm(f,pkg.manifest.wp):null;
       if(potput){
-        view.append(el('h2',labelPart(f,part)),plainTable(withholdingSheetRows(potput)));continue;
+        const rows=withholdingSections(potput).flatMap(([name,items])=>{
+          const visible=items.map(({Kode,...row})=>Object.fromEntries(Object.entries(row).map(([key,value])=>
+            [key,withholdingCell(key,value)??displayTableValue(key,value)])));
+          return [[name],...worksheet(visible),[]];
+        });
+        view.append(el('h2',labelPart(f,part)),plainTable([...rows,...potput.notes.map(note=>['Catatan',note])]));continue;
       }
+      const vat=part==='induk'&&pkg.report?.valid!==false?vatSnapshotRows(f,pkg.manifest.wp):[];
+      if(vat.length)view.append(el('h2','Angka pada cuplikan induk PPN'),plainTable(worksheet(vat)));
       const rows=partRows(f,part);
       view.append(el('h2',labelPart(f,part)),rows.length?plainTable(worksheet(rows)):el('p','Bagian ini tidak memuat baris.'));
     }
@@ -255,12 +301,26 @@ export function exportControls(forms,pkg){
   buttons.forEach(b=>b.disabled=!forms.length);
   return box('toolbar',...buttons);
 }
+function partNotice(entry,part,coverage,withholding,knownEmpty){
+  const vat=coverage?.rows.find(row=>row.Sumber===entry.path);
+  if(vat)return vat.Status==='Lengkap'?'':vat.Status+'. '+vat.Keterangan;
+  const observed=withholding?.displayed.find(row=>row.Kode===part);
+  if(observed)return observed['Baris tampilan']===0?'Kosong terverifikasi. Tampilan sumber mengonfirmasi 0 baris.':'';
+  if(knownEmpty)return 'Tabel sumber mencatat 0 baris untuk lampiran ini.';
+  if(part==='induk'&&entry.cap?.konteks?.cuplikanTampilan===true)return 'Cuplikan induk. Cakupan isian masih perlu diperiksa.';
+  return entry.cap?.lengkap===false?'Paket menandai bagian ini belum lengkap.':'';
+}
+function withholdingCell(key,value){
+  if(key==='Jenis')return sptFieldValue('Type',value);
+  if(key==='Isian'&&typeof value==='string')return value.split(' / ').map(item=>fieldPathLabel(item,sptFieldLabel)).join(' / ');
+  return undefined;
+}
 export function formPanel(form,pkg,onVersionChange){
   const wp=pkg.manifest.wp;
   const coverageByForm=new Map();
   const withholdingByForm=new Map();
   const content=box('form-body'),versions=pkg.forms.filter(f=>f.type===form.type&&f.period===form.period).sort((a,b)=>b.version-a.version);
-  let part=sortedParts(form)[0],raw=false,locate='';
+  let part=sortedParts(form)[0],locate='';
   function paint(){
     paintForm();
     const main=form.parts.get(part), comparison=main.cap?.cuplikanSpt;
@@ -268,13 +328,14 @@ export function formPanel(form,pkg,onVersionChange){
     const alternatives=new Set(comparison.pembanding);
     const sources=pkg.entries.filter(e=>alternatives.has(e.path) && e.cap?.cuplikanSpt?.utama===main.path);
     if(!sources.length)return;
-    content.append(el('p','Sumber formulir · '+main.cap.asal+'. '+comparison.alasan));
+    content.append(el('p',sourceText('Sumber formulir · '+main.cap.asal+'. '+comparison.alasan)));
     for(const source of sources){
-      const body=box(''),panel=detail(source.cap.label,body);
+      const title=sourceText(source.cap.label);
+      const body=box(''),panel=detail(title,body);
       panel.addEventListener('toggle',()=>{
         if(panel.open && !body.childNodes.length){
           const rows=rowsOf(source);
-          body.append(dataTable(raw?rows:presentRows(rows,{label:sptFieldLabel,value:sptFieldValue}),{wp,name:source.cap.label,incremental:true}));
+          body.append(dataTable(presentRows(rows,{label:sptFieldLabel,value:sptFieldValue}),{wp,name:title,incremental:true}));
         }
       });
       content.append(panel);
@@ -291,8 +352,10 @@ export function formPanel(form,pkg,onVersionChange){
       for(const option of [...picker.options])if(empty.includes(option.value))group.append(option);
       picker.append(group);picker.value=part;
     }
-    const controls=box('toolbar',version,parts,button(raw?'Tampilan formulir':'Lihat data asli',()=>{raw=!raw;paint();}),
-      button(raw?'Excel data mentah':'Excel formulir',()=>exportSheets(formSheets([form],pkg,raw),'RAHASIA-SPT-'+form.type+'-'+form.period+'-P'+form.version,wp)),
+    const filename='RAHASIA-SPT-'+form.type+'-'+form.period+'-P'+form.version;
+    const controls=box('toolbar',version,parts,
+      button('Excel formulir',()=>exportSheets(formSheets([form],pkg),filename,wp)),
+      button('Excel data sumber',()=>exportSheets(formSheets([form],pkg,true),filename+'-sumber',wp)),
       button('Cetak / PDF',()=>printForms([form],pkg)));
     if(versions.length>1) controls.append(button('Bandingkan versi',()=>{
       let other=versions.find(f=>f.version<form.version)||versions.find(f=>f.key!==form.key);
@@ -302,7 +365,7 @@ export function formPanel(form,pkg,onVersionChange){
         const comparison=compareSptPart(selected,other.parts.get(selected),form.parts.get(selected));
         const partName=key=>partTitle(form.parts.has(key)?form:other,key);
         const title=versionName(other)+' → '+versionName(form)+' · '+partName(selected);
-        const display=rows=>raw?rows:comparisonRows(rows);
+        const display=comparisonRows;
         panel.replaceChildren(select(versions.filter(f=>f.key!==form.key).map(f=>[f.key,versionName(f)]),other.key,k=>{other=versions.find(f=>f.key===k);diff();},'Versi pembanding'),
           select(all.map(key=>[key,partName(key)]),selected,v=>{selected=v;diff();},'Bagian yang dibandingkan'),
           el('p',title));
@@ -320,33 +383,36 @@ export function formPanel(form,pkg,onVersionChange){
       }
       diff();content.replaceChildren(panel,button('Kembali ke formulir',paint));
     }));
-    const keyword=el('input');keyword.type='search';keyword.placeholder='Nama isian, kode, atau nilai';keyword.setAttribute('aria-label','Cari di seluruh bagian SPT');
+    const keyword=el('input');keyword.type='search';keyword.placeholder='Nama atau nilai isian';keyword.setAttribute('aria-label','Cari di seluruh bagian SPT');
     const hits=box('');
     keyword.oninput=()=>{
       const q=keyword.value.trim().toLocaleLowerCase('id');hits.replaceChildren();if(!q)return;
       const matched=findFields(form,q),links=new Map();
       const shown=matched.map(row=>{
-        const item=raw?row:{Bagian:labelPart(form,row.Bagian),Baris:row.Baris,Isian:row.Isian,Nilai:row.Nilai};
+        const item={Bagian:labelPart(form,row.Bagian),Baris:row.Baris,Isian:row.Isian,Nilai:row.Nilai};
         links.set(item,row);return item;
       });
       hits.append(dataTable(shown,{wp,name:'Hasil pencarian formulir',empty:'Tidak ditemukan pada formulir ini.',openRow:item=>{
-        const row=links.get(item);part=row.Bagian;locate=part==='induk'?(raw?row['Kode isian']:row.Isian):String(row.Nilai??'');paint();
+        const row=links.get(item);part=row.Bagian;locate=part==='induk'?row.Isian:String(row.Nilai??'');paint();
       }}));
     };
-    const rows=partRows(form,part,raw);
-    const table=dataTable(rows,{wp,name:labelPart(form,part)});
+    const rows=partRows(form,part);
+    if(!coverageByForm.has(form))coverageByForm.set(form,vatCoverage(form,pkg));
+    const coverage=coverageByForm.get(form);
+    if(!withholdingByForm.has(form))withholdingByForm.set(form,withholdingForm(form,wp));
+    const potput=withholdingByForm.get(form);
+    const coverageNote=partNotice(form.parts.get(part),part,coverage,potput,empty.includes(part));
+    const table=dataTable(rows,{wp,name:labelPart(form,part),empty:coverageNote||'Berkas ini belum memuat baris yang dapat ditampilkan.'});
     const search=table.querySelector('input[type=search]');
     if(search&&locate){search.value=locate;search.dispatchEvent(new Event('input'));}
     const info=el('dl',null,'spt-form-info'),meta=form.meta||{};
     for(const [name,value] of [...header(form,pkg),['Status pelaporan',fieldValue('ReturnSheetStatusCode',meta.ReturnSheetStatusCode)],['Kanal',fieldValue('ChannelCode',meta.ChannelCode)]])
-      if(value!==null&&value!==undefined&&value!=='')info.append(box('spt-form-pair',el('dt',name),el('dd',name==='Masa / tahun'?periodTitle(value):value)));
+      if(value!==null&&value!==undefined&&value!=='')info.append(box('spt-form-pair',el('dt',name),el('dd',name==='Masa / tahun'?periodTitle(value):sourceText(value))));
     content.replaceChildren(info,controls);
     if(empty.length){
       const shortcuts=empty.map(key=>button(labelPart(form,key),()=>{part=key;locate='';paint();}));
       content.append(detail(empty.length+' lampiran kosong',box('spt-empty-annexes',...shortcuts)));
     }
-    if(!coverageByForm.has(form))coverageByForm.set(form,vatCoverage(form,pkg));
-    const coverage=coverageByForm.get(form);
     if(coverage){
       const summary=coverage.received+' dari 8 berkas diterima · '+coverage.verified+' dari 8 bagian terverifikasi';
       content.append(detail('Cakupan SPT PPN · '+summary,box('',
@@ -357,25 +423,28 @@ export function formPanel(form,pkg,onVersionChange){
           'Cakupan-PPN-'+form.period+'-P'+form.version,wp)))));
     }
     content.append(keyword,hits,el('h3',labelPart(form,part)));
-    if(raw)content.append(el('p',form.parts.get(part).path,'hint'));
-    if(!withholdingByForm.has(form))withholdingByForm.set(form,withholdingForm(form,wp));
-    const potput=withholdingByForm.get(form);
-    if(part==='induk'&&potput&&!raw&&!locate){
+    if(coverageNote&&rows.length)content.append(el('p',coverageNote,'spt-part-status'));
+    if(part==='induk'&&!locate&&pkg.report?.valid!==false){
+      const vat=vatSnapshotRows(form,wp);
+      if(vat.length)content.append(el('h4','Angka pada cuplikan induk PPN'),
+        dataTable(vat,{wp,name:'Angka pada cuplikan induk PPN'}));
+    }
+    if(part==='induk'&&potput&&!locate){
       for(const [name,items] of withholdingSections(potput)){
-        const openRow=items===potput.attachments?r=>{
-          if(!form.parts.has(r.Kode)){notice('Lampiran ini belum tersedia dalam versi yang dipilih.');return;}
-          part=r.Kode;locate='';paint();
-        }:undefined;
+        const annexRows=items===potput.attachments||items===potput.displayed;
+        const rowAction=annexRows?{title:'Rincian',control:row=>form.parts.has(row.Kode)?
+          button('Buka',()=>{part=row.Kode;locate='';paint();}):el('span','—')}:undefined;
         const visible=items.map(({Isian,Sumber,...row})=>{
-          if(row.Jenis)row.Jenis=sptFieldValue('Type',row.Jenis);
           if(potput.snapshot&&items===potput.values){row.Isian=Isian;row.Sumber=Sumber;}
+          if(items===potput.displayed)row.Sumber=Sumber;
           return row;
         });
-        content.append(el('h4',name),dataTable(visible,{wp,name,openRow,incremental:true,filename:name+'-'+form.period+'-P'+form.version}));
+        content.append(el('h4',name),dataTable(visible,{wp,name,rowAction,hiddenColumns:annexRows?['Kode']:[],incremental:true,
+          filename:name+'-'+form.period+'-P'+form.version,displayCell:withholdingCell}));
       }
       content.append(...potput.notes.map(note=>el('p',note,'hint')));
       if(potput.snapshot)content.append(detail('Sel tersimpan pada induk',table));
-    }else if(part==='induk'&&form.type==='PPN'&&!raw&&!locate){
+    }else if(part==='induk'&&form.type==='PPN'&&!locate){
       const summary=vatFormSummary(form);
       if(!summary.length){content.append(table);return;}
       content.append(el('h4','Ringkasan induk PPN'),
@@ -384,7 +453,7 @@ export function formPanel(form,pkg,onVersionChange){
           rowAction:{title:'Sumber',control:row=>button('Lihat isian',()=>{locate=row.Uraian;paint();})}}),
         detail('Seluruh isian induk PPN',table));
     }else{
-      if(part==='induk'&&form.type==='PPN'&&!raw&&locate)content.append(button('Kembali ke ringkasan induk PPN',()=>{locate='';paint();}));
+      if(part==='induk'&&form.type==='PPN'&&locate)content.append(button('Kembali ke ringkasan induk PPN',()=>{locate='';paint();}));
       content.append(table);
     }
   }
@@ -406,7 +475,14 @@ export function summaryPanels(forms,year,wp) {
   const current=forms.filter(f=>f.latest);
   const vats=current.filter(f=>f.type==='PPN').map(f=>{
     const source=main(f),row={Masa:f.period,Versi:versionName(f)};
-    for(const [label,path] of vatAxes){const [key,sub]=path.split('.');row[label]=numeric(source[key]?.[sub]);}
+    const snapshot=new Map(vatSnapshot(f,wp).map(field=>[field.key,field]));
+    for(const [label,path] of vatAxes){
+      const [key,sub]=path.split('.'),visible=snapshot.get(path);
+      row[label]=numeric(source[key]?.[sub]);
+      if(row[label]===null&&visible){
+        row[label]=visible.value;row['Cakupan sumber']='Cuplikan induk';row['Berkas sumber']=visible.path;
+      }
+    }
     return row;
   });
   const payments=withholdingPeriods(forms,year,wp);
@@ -428,7 +504,8 @@ export function summaryPanels(forms,year,wp) {
     withholding.columns.length>1?dataTable([...withholding.rows,withholding.total],{wp,name:'Rekap PPh potong/pungut',filename:'Rekap-PPh-'+year}):null,
     withholding.sources.length?detail('Sumber per pasal',dataTable(withholding.sources,{wp,name:'Sumber per pasal'})):null):null;
   return [annualPanel,card('PPN per masa',dataTable(vats,{wp,name:'PPN per masa'})),withholdingPanel,
-    card('Potong dan pungut per masa',dataTable(payments.rows,{wp,name:'Potong pungut',filename:'Induk-potong-pungut-'+year}),
+    card('Potong dan pungut per masa',dataTable(payments.rows,{wp,name:'Potong pungut',filename:'Induk-potong-pungut-'+year,
+      displayCell:(key,value)=>key==='Sumber angka cuplikan'&&typeof value==='string'?value.replaceAll(' / ','\n'):undefined}),
       ...payments.notes.map(note=>el('p',note,'hint'))),
     card('Kalender pelaporan',el('p','Untuk SPT normal, batas yang jatuh pada Sabtu atau Minggu digeser ke Senin. Periksa hari libur lain dan relaksasi sebelum menilai kepatuhan.','hint'),dataTable(calendar,{wp,name:'Kalender pelaporan'}))];
 }

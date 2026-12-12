@@ -1,5 +1,5 @@
-import {compare,count,issues,label,payloads,periodFacts,rowsOf,typeNames} from './model.js';
-import {box,button,card,dataTable,detail,el,select,toggleSet} from './ui.js';
+import {compare,count,issues,payloads,periodFacts,rowsOf,typeNames} from './model.js';
+import {box,button,card,dataTable,detail,el,select,showDialog,toggleSet} from './ui.js';
 import {renderProfile} from './profile.js';
 import {renderComparison,renderFinancialRatios} from './comparison.js';
 import {renderAdvanced} from './advanced-dashboard.js';
@@ -8,7 +8,7 @@ import {dashboardMetrics} from './dashboard-metrics.js';
 import {dashboardFollowUp} from './dashboard-follow-up.js';
 import {dashboardIndicationReview} from './work.js';
 import {exportControls,financialPosition,formPanel,formReceipts,indicativeDates,openForm,periodTitle,printSptList,reportDateBasis,summaryPanels} from './spt-forms.js';
-import {fieldValue,presentRows} from './display-fields.js';
+import {fieldValue,presentRows,sourceLabel,sourceText} from './display-fields.js';
 import {normalizeId} from '../app-data.js';
 import {planSptDetails,rangeIsValid,sptListContext} from '../app-spt-plan.js';
 
@@ -19,6 +19,28 @@ function yearPicker(state,show) {
 const printer=()=>button('Cetak / PDF',()=>window.print());
 function integerCard(name,value,status='') {
   return box('kpi',el('small',name),el('b',value==null?'—':count(value)),status&&el('small',status));
+}
+function metricCard(metric,state,available){
+  const {label,displayValue,status,incomplete,sources,detail:calculation}=metric;
+  const panel=integerCard(label,displayValue,incomplete||displayValue===null?status:'');
+  const paths=sources.filter(path=>available.has(path));
+  if(!paths.length)return panel;
+  const open=button('Lihat sumber',()=>{
+    const list=el('ul',null,'metric-sources');
+    list.setAttribute('aria-label','Berkas sumber');
+    for(const path of paths){
+      const item=el('li'),link=button(sourceLabel(path),()=>{
+        state.selectedEntry=path;
+        state.go('tabel');
+      },'secondary');
+      item.append(link);list.append(item);
+    }
+    showDialog(label,box('metric-evidence',el('p',[displayValue==null?'':count(displayValue)+' rupiah',status].filter(Boolean).join(' · ')),
+      el('p',sourceText(calculation)),el('h3','Berkas sumber'),list));
+  },'metric-source');
+  open.setAttribute('aria-label','Lihat sumber '+label);
+  panel.append(open);
+  return panel;
 }
 function summation(rows,key) {
   const items=rows.filter(r=>Object.hasOwn(r,key));
@@ -69,7 +91,7 @@ export function renderDashboard(target,state) {
     const corporate=pkg.forms.some(f=>f.type==='BADAN')||allMetrics.find(m=>m.id==='sales').sources.length>0;
     const coverage=[integerCard('Masa dan jenis SPT tersedia',current.length),integerCard('Pembetulan terakhir',current.filter(f=>f.version>0).length),
       integerCard('PPN keluaran dari induk yang tersedia',summation(facts,'PPN keluaran')),integerCard('PPN masukan dari induk yang tersedia',summation(facts,'PPN masukan'))];
-    const metrics=allMetrics.filter(m=>corporate||(['payments','outstanding'].includes(m.id)&&m.sources.length));
+    const metrics=allMetrics.filter(m=>corporate||(!['sales','tax'].includes(m.id)&&m.sources.length));
     const display=metrics.map(m=>{
       const value=m.value??m.observedValue??null;
       return {...m,displayValue:value,status:value===null?'Belum dapat dihitung':m.incomplete?'Data sebagian':'Sesuai cakupan paket'};
@@ -77,9 +99,9 @@ export function renderDashboard(target,state) {
     const evidence=display.map(m=>({Indikator:m.label,'Nilai (Rp)':m.displayValue,Cakupan:m.status,
       Perhitungan:m.detail,'Berkas sumber':m.sources.join('\n')}));
     const overview=corporate?[]:[integerCard('PPh terutang tahunan',annualFact?.['PPh terutang']),
-      integerCard('Penyerahan PPN pada induk yang tersedia',summation(facts,'Penyerahan')),...coverage];
-    const summary=card('Ringkasan '+(state.year||''),signature,box('grid',...overview,
-      ...display.map(m=>integerCard(m.label,m.displayValue,m.incomplete||m.displayValue===null?m.status:''))));
+      ...(metrics.some(m=>m.id==='supplies')?[]:[integerCard('Penyerahan PPN pada induk yang tersedia',summation(facts,'Penyerahan'))]),...coverage];
+    const available=new Set(pkg.entries.map(entry=>entry.path));
+    const summary=card('Ringkasan '+(state.year||''),signature,box('grid',...overview,...display.map(m=>metricCard(m,state,available))));
     if(evidence.length)summary.append(detail('Perhitungan dan sumber indikator',dataTable(evidence,{wp,name:'Sumber indikator dasbor'})));
     if(corporate)summary.append(detail('Cakupan SPT tahun ini',box('grid',...coverage)));
     target.append(summary);
@@ -170,10 +192,16 @@ function submittedList(pkg) {
 
 export function renderSpt(target,state) {
   const pkg=state.pkg,wp=pkg.manifest.wp,mode=state.section==='ringkasan'?'ringkasan':'daftar';
-  target.append(card('SPT',box('toolbar',mode==='ringkasan'?yearPicker(state,state.repaint):null,button('KKP',()=>state.go('kerja','kkp')),button('KKA',()=>state.go('kerja','kka')),printer()),toggleSet([['daftar','Daftar & isi SPT'],['ringkasan','Ringkasan SPT']],mode,key=>state.go('spt',key))));
+  const navigation=toggleSet([['daftar','Daftar & isi SPT'],['ringkasan','Ringkasan SPT']],mode,key=>state.go('spt',key));
+  const tools=box('toolbar',mode==='ringkasan'?yearPicker(state,state.repaint):null,
+    button('KKP',()=>state.go('kerja','kkp')),button('KKA',()=>state.go('kerja','kka')),printer());
+  target.append(card('SPT',box('section-switcher',navigation,tools)));
   const native=pkg.entries.filter(e=>/^spt(daftar|arsip|belum|isi)\//.test(e.path) ||
     /^spt\/(?:daftar|arsip|belum-dilaporkan)\.json$/.test(e.path));
-  const archiveTables=native.length?detail('Tabel SPT hasil tarikan',box('',el('p','Tabel sumber mencakup seluruh periode dalam berkas.','hint'),...native.map(e=>detail(e.cap?.label||label(e.path),dataTable(presentRows(rowsOf(e)),{wp,name:e.cap?.label||label(e.path)}))))):null;
+  const archiveTables=native.length?detail('Tabel SPT hasil tarikan',box('',el('p','Tabel sumber mencakup seluruh periode dalam berkas.','hint'),...native.map(e=>{
+    const title=sourceText(e.cap?.label)||sourceLabel(e.path);
+    return detail(title,dataTable(presentRows(rowsOf(e)),{wp,name:title}));
+  }))):null;
   if(mode==='ringkasan'){
     const forms=pkg.forms.filter(f=>!state.year||f.year===state.year);
     const types=[...new Set(forms.map(f=>f.type))];
@@ -257,18 +285,20 @@ export function renderSpt(target,state) {
   }
   const basisNote=forms.some(f=>f.type==='UNIFIKASI')?el('p','Untuk PPh Unifikasi, kolom nilai memakai jumlah yang disetor pada induk. Periksa buku besar untuk menentukan sisa kewajiban.','hint'):null;
   const later=forms.some(f=>f.laterListed)?el('p','Sebagian masa memiliki versi lebih baru pada daftar pelaporan. Lepaskan centang Versi terakhir untuk melihat formulir yang sudah tersedia.','hint'):null;
-  target.append(card('Daftar dan isi SPT',years.element,types.element,controls,later,results,basisNote,dates.size?el('p','Tanggal setoran berasal dari pembayaran dengan KAP dan masa yang sama dengan kewajiban SPT di buku besar. Periksa alokasi pembayaran pada dokumen sumber.','hint'):null,
-    submitted?detail('Daftar pelaporan dan ketersediaan formulir',submitted):null,archiveTables));repaint();
+  target.append(card('Daftar dan isi SPT',years.element,types.element,controls,later,
+    submitted?detail('Daftar pelaporan dan ketersediaan formulir',submitted):null,results,basisNote,
+    dates.size?el('p','Tanggal setoran berasal dari pembayaran dengan KAP dan masa yang sama dengan kewajiban SPT di buku besar. Periksa alokasi pembayaran pada dokumen sumber.','hint'):null,archiveTables));repaint();
 }
 
 function filterCounts(title,all,values,change){
   const choices=[['',all],...values],picker=select(choices,'',change,title),buttons=box('chips spt-filter-buttons');
+  const name=el('span',title,'spt-filter-name');name.setAttribute('aria-hidden','true');
   buttons.setAttribute('role','group');buttons.setAttribute('aria-label','Filter '+title.toLowerCase()+' SPT');
   const items=choices.map(([value,label])=>{
     const choice=button(label,()=>change(value)),badge=el('span','0','spt-count');
     choice.append(badge);buttons.append(choice);return {value,label,choice,badge};
   });
-  return {element:box('spt-filter-row',picker,buttons),update(current,forms,field){
+  return {element:box('spt-filter-row',name,picker,buttons),update(current,forms,field){
     const counts=new Map([['',forms.length]]);
     for(const f of forms)counts.set(f[field],(counts.get(f[field])||0)+1);
     picker.querySelector('select').value=current;

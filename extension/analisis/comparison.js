@@ -126,7 +126,8 @@ export function renderComparison(target,state){
     content.append(controls,el('p','Perbandingan memakai versi terakhir yang tersedia pada masing-masing paket. '+note,'hint'));
     if(flagged.length)content.append(el('p','Selisih relatif melampaui 50% pada '+flagged.join(', ')+'.','notice'));
     content.append(
-      dataTable(result.rows,{name:'Angka perbandingan',filename:'Angka-perbandingan',empty:'Belum ada isian yang dapat dibandingkan dari kedua sumber.'}),
+      dataTable(result.rows,{name:'Angka perbandingan',filename:'Angka-perbandingan',hiddenColumns:['Kode isian induk'],
+        empty:'Belum ada isian yang dapat dibandingkan dari kedua sumber.'}),
       el('h3','Sumber kedua WP'),dataTable(result.sources,{name:'Sumber kedua WP',filename:'Sumber-perbandingan'}));
   }
   paint();

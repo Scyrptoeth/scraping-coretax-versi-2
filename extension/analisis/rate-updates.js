@@ -40,4 +40,5 @@ export function forgetRateUpdate(){globalThis.localStorage.removeItem(storageKey
 export function useRateUpdate(raw){active=raw?readRateUpdate(raw):null;}
 export function activeRateUpdate(){return active;}
 export function rateSourceLabel(){return active?active.source+' · '+active.date:'Tarif bawaan';}
+export function rateEvidenceLabel(rate){return [rate.decision,rate.source,rate.date].filter(Boolean).join(' · ');}
 export function rateForMonth(month){return active?.rates.has(month)?active.rates.get(month):monthlyRates.get(month);}

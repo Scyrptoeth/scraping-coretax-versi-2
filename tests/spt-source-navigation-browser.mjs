@@ -73,7 +73,10 @@ try {
   await ui.locator('#consent').check();await ui.locator('#preview').click();
   await ui.getByText('Rincian versi SPT dan bagian yang tersedia').click();
   const open=ui.getByRole('button',{name:'Cari tampilan SPT'}),save=ui.getByRole('button',{name:'Tambahkan bagian tampak'});
-  const newTab=context.waitForEvent('page');await open.click();const detailTab=await newTab;
+  let newTabs=0;
+  context.on('page',()=>newTabs++);
+  await open.click();
+  const detailTab=source;
   await save.waitFor();await ui.getByLabel('Bagian SPT pada sumber').selectOption('a1');await save.click();
   await ui.getByText('1 baris ditambahkan sebagai cuplikan satu halaman.').waitFor();
   await save.click();await ui.getByText('Cuplikan yang sama sudah ada dalam antrean.').waitFor();
@@ -87,7 +90,7 @@ try {
   await ui.waitForFunction(size=>document.querySelectorAll('#queue .item').length===size,expectedQueueSize);
   await detailTab.locator('dd').first().evaluate(el=>el.innerText='0000000000000002');
   await save.click();await ui.getByText(/Identitas WP atau dokumen berubah/).waitFor();
-  await detailTab.close();
+  await source.goto(submitted);
   for(mode of ['anonymous','onlyOther','blocked','misleading','ambiguous','disabled','submit']){
     await source.reload();await open.click();
     await ui.getByText(/belum memiliki satu tombol lihat/).waitFor();
@@ -116,7 +119,8 @@ try {
   assert.deepEqual(primary.pages[0].Payload.Data,[{'Jenis barang':'Contoh fiktif',Jumlah:'7'}]);
   assert.deepEqual(primary.cap.cuplikanSpt.pembanding.map(path=>saved.find(e=>e.path===path).cap.baris),[2,1]);
   assert.deepEqual(saved.find(e=>e.path.endsWith('/induk.json')).pages[0].Payload.Data,[{Keterangan:'Contoh fiktif'}]);
-  console.log('PASS: one assigned taxpayer, normal link opening a new tab, same-tab detail, document revalidation, named form tabs, partial capture and matching archive rows.');
+  assert.equal(newTabs,0);
+  console.log('PASS: one assigned taxpayer, originally new-tab and same-tab links, document revalidation, partial capture and matching archive rows.');
 } finally {
   await context?.close();await rm(temp,{recursive:true,force:true});
 }

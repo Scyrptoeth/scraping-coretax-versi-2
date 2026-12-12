@@ -33,6 +33,14 @@ test('KKA L-11 reuses proved inputs and exposes the eight factors plus source de
   assert.equal(get(r,'Kewajiban belum lunas'),'Mendukung');
   assert.ok(r.workbook.rows.some(row=>row[1]==='0009'&&row[2]==='profil/rekening-bank.json'));
   assert.ok(r.workbook.rows.some(row=>row[4]==='Surat tagihan pajak'));
+  const displayed=structuredClone(captured);
+  displayed.entries.find(e=>e.cap.sumber==='bank').pages[0].Payload.Data=[{'Nama Bank':'Bank fiktif','Nomor Rekening Bank':'0009'}];
+  displayed.entries.find(e=>e.cap.sumber==='pihak').pages[0].Payload.Data=[{'Jenis Orang Terkait':'Direktur','Nama PJ':'Direktur uji',
+    'Tanggal Mulai':'01-01-2021','Tanggal Berakhir':''}];
+  const visible=kkaCollectabilityAppendix(displayed,'2025',{},ability([100,101,null,null]));
+  assert.equal(get(visible,'Rekening bank terdaftar'),'Mendukung');
+  assert.equal(get(visible,'WP atau direksi aktif teridentifikasi'),'Mendukung');
+  assert.ok(visible.workbook.rows.some(row=>row[1]==='0009'&&row[2]==='profil/rekening-bank.json'));
 });
 
 test('KKA L-11 retains observed zero and distinguishes missing coverage from a negative result',()=>{
@@ -48,4 +56,20 @@ test('KKA L-11 retains observed zero and distinguishes missing coverage from a n
   assert.equal(get(r,'Indikasi dari data paket'),'Belum dapat dinilai lengkap');
   assert.equal(r.workbook.rows.find(row=>row[0]==='Sisa kewajiban pada rincian yang terbaca (Rp)')[1],0);
   assert.equal(kkaCollectabilityAppendix({...p,report:{valid:false}},'2025',{},ability([100,99,null,40])),null);
+});
+
+test('KKA L-11 states the category only when every possible count supports it',()=>{
+  const p=structuredClone(captured);
+  p.entries.find(e=>e.cap.sumber==='bb').cap.lengkap=false;
+  const assess=()=>kkaCollectabilityAppendix(p,'2025',{},ability([100,101,null,null]));
+  let r=assess();
+  assert.equal(get(r,'Kewajiban belum lunas'),'Belum dapat dinilai');
+  assert.equal(get(r,'Indikasi dari data paket'),'Tinggi');
+  assert.match(get(r,'Dasar indikasi'),/7–8 dari 8/);
+  assert.ok(r.workbook.rows.some(row=>row[0]==='Dasar indikasi'&&row[1]===get(r,'Dasar indikasi')));
+
+  p.entries.find(e=>e.cap.sumber==='info').pages[0].Payload.Data[0].GeneralInformation.IsUnderEnforcement=true;
+  r=assess();
+  assert.equal(get(r,'Indikasi dari data paket'),'Belum dapat dinilai lengkap');
+  assert.match(get(r,'Dasar indikasi'),/6–7 dari 8/);
 });

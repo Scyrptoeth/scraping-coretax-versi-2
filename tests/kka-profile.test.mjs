@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {kkaProfileAppendix} from '../extension/analisis/kka-profile.js';
-import {profileLoginDay} from '../extension/analisis/profile-overview.js';
+import {profileDay,profileLoginDay} from '../extension/analisis/profile-overview.js';
 
 const owner='0000000000000071';
 const other='0000000000000072';
@@ -37,7 +37,7 @@ test('KKA L-1 uses the snapshot date, keeps explicit zero and records sources pe
   assert.deepEqual(result.rows.find(row=>row[0]==='Tanggal potret profil'),['Tanggal potret profil','2025-12-17','Manifest paket']);
   assert.ok(result.workbook.rows.some(row=>row[0]==='Tahun analisis'&&row[1]==='2023'));
   for(const [label,value,path] of [
-    ['Nama','WP fiktif','Manifest paket'],['NPWP',owner,'profil/informasi-umum.json'],
+    ['Nama','WP fiktif','Daftar isi paket'],['NPWP',owner,'profil/informasi-umum.json'],
     ['Alamat utama','Alamat fiktif, RT 002, RW 001, Kota Fiktif, 12345','profil/informasi-umum.json'],
     ['Unit pengawasan pada alamat utama','Seksi Pengawasan II','profil/informasi-umum.json'],
     ['KLU utama','62019 · Kegiatan fiktif','profil/klu.json'],
@@ -66,7 +66,7 @@ test('L-1 withholds conflicts, failed pages, undated registry conclusions, and v
     ]}}]}
   ]);
   const result=kkaProfileAppendix(pkg,'2025'),fields=details(result);
-  assert.deepEqual(fields.get('Nama'),['WP fiktif','Manifest paket']);
+  assert.deepEqual(fields.get('Nama'),['WP fiktif','Daftar isi paket']);
   assert.deepEqual(fields.get('Status PKP'),['PKP','profil/flag-wp.json']);
   assert.equal(fields.has('Alamat utama'),false);
   assert.equal(fields.has('KLU utama'),false);
@@ -96,4 +96,36 @@ test('Coretax’s dedicated login field resolves supported dates and rejects mal
   assert.equal(profileLoginDay({Message:{LastSuccessfulLogin:'13/11/2025 16:30:00'}}),'');
   assert.equal(profileLoginDay({LastSuccessfulLogin:'2025-12-17T09:00:00'}),'2025-12-17');
   assert.equal(profileLoginDay({'Login Terakhir / Aktif':'17-12-2025'}),'2025-12-17');
+  assert.equal(profileLoginDay({'Login Terakhir / Aktif':'17 Desember 2025 16:30:00'}),'2025-12-17');
+  assert.equal(profileLoginDay({'Login Terakhir / Aktif':'17 Desember 2025 99:00:00'}),'');
+});
+
+test('historical registry dates remain available while login and date placeholders keep their guards',()=>{
+  assert.equal(profileDay('1982-12-04T00:00:00+07:00'),'1982-12-04');
+  assert.equal(profileDay('04-12-1982'),'1982-12-04');
+  assert.equal(profileDay('01-01-1900'),'');
+  assert.equal(profileDay('1900-01-02'),'1900-01-02');
+  assert.equal(profileDay('31 Februari 1982'),'');
+  assert.equal(profileLoginDay({'Login Terakhir / Aktif':'04-12-1982'}),'');
+  const pkg=build([entry('alamat','alamat',[
+    {TypeOfAddress:'MAIN',FullAddressDetail:'Alamat 1982',ValidTo:'1982-12-04'},
+    {TypeOfAddress:'MAIN',FullAddressDetail:'Alamat yang berlaku',ValidFrom:'1982-12-05'}
+  ])]);
+  assert.equal(details(kkaProfileAppendix(pkg,'2025')).get('Alamat utama')[0],'Alamat yang berlaku');
+});
+
+test('L-1 reads one registered head office and the latest login from the visible Coretax labels',()=>{
+  const info=entry('info','informasi-umum',[{'Nomor Pokok Wajib Pajak':owner,'Profil Risiko Wajib Pajak':'High'}]);
+  const main={'Jenis TKU':'Kantor Pusat','Detail Alamat':'Alamat uji','Kota/Kabupaten':'Kota Uji','Kode Pos':'12345',RT:'001',RW:'002',
+    'Seksi Pengawasan':'Seksi Pengawasan I','Tanggal Mulai':'1 Januari 2024','Tanggal Berakhir':'—'};
+  const other={...main,'Jenis TKU':'Objek Pajak PBB P5L','Detail Alamat':'Alamat objek uji'};
+  const former={...main,'Detail Alamat':'Alamat lama','Tanggal Berakhir':'01-12-2025'};
+  const login=entry('login','login-terakhir',[{'Login Terakhir / Aktif':'17 Desember 2025 16:30:00'}]);
+  const result=rows=>details(kkaProfileAppendix(build([info,entry('alamat','alamat',rows),login]),'2025'));
+  const fields=result([other,former,main]);
+  assert.deepEqual(fields.get('Alamat utama'),['Alamat uji, RT 001, RW 002, Kota Uji, 12345','profil/alamat.json']);
+  assert.deepEqual(fields.get('Unit pengawasan pada alamat utama'),['Seksi Pengawasan I','profil/alamat.json']);
+  assert.deepEqual(fields.get('Login terakhir di Coretax'),['17-12-2025','profil/login-terakhir.json']);
+  assert.deepEqual(fields.get('Profil risiko'),['Tinggi','profil/informasi-umum.json']);
+  assert.equal(result([other,main,{...main,'Detail Alamat':'Alamat lain'}]).has('Alamat utama'),false);
 });

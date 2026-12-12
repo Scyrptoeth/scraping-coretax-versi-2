@@ -17,7 +17,7 @@ function visibleRange(label,year){
 
 // Operate on the period picker that belongs to the transaction grid, in the
 // taxpayer's balance sheet. Prove that its results refreshed before reading.
-export async function ledgerControls({url,wp,action,label}){
+export async function ledgerControls({url,wp,action,label,waitForSummary=false}){
   if(location.origin!=='https://coretax.intranet.pajak.go.id'||location.href!==url||
     !/^\/accounting\/id-ID\/balancesheet\/[a-f\d-]+\/?$/i.test(location.pathname))return null;
   const visible=el=>el?.getClientRects().length>0 && el.checkVisibility({visibilityProperty:true,opacityProperty:true});
@@ -46,17 +46,17 @@ export async function ledgerControls({url,wp,action,label}){
     const matches=candidates.flatMap(t=>all(t,'thead tr,tfoot tr').filter(tr=>compact(tr.cells[0]?.innerText)===key));
     return matches.length===1?matches[0]:null;
   }
-  async function refresh(button,grid,key){
+  async function refresh(button,grid,key,awaitSummary=false){
     const before=summaryRow(key),old=compact(before?.innerText);
-    let touched=false,lastChange=Date.now(),summaryChanged=false;
+    let touched=false,summaryChanged=false,gridChangedAt=Date.now(),summaryChangedAt=gridChangedAt,detailReady=false;
     const watcher=new MutationObserver(changes=>{
       for(const c of changes){
         const el=c.target.nodeType===1?c.target:c.target.parentElement;
-        if(before?.contains(el)){summaryChanged=true;lastChange=Date.now();}
+        if(before?.contains(el)){summaryChanged=true;summaryChangedAt=Date.now();}
         if(!grid||!grid.contains(el))continue;
         if(el?.closest('tbody,.p-paginator-current')||[...c.addedNodes,...c.removedNodes].some(n=>n.nodeType===1 &&
           (n.matches('tbody,.p-datatable-loading-overlay,.p-paginator-current')||n.querySelector('tbody,.p-datatable-loading-overlay')))){
-          touched=true;lastChange=Date.now();
+          touched=true;gridChangedAt=Date.now();
         }
       }
     });
@@ -70,10 +70,13 @@ export async function ledgerControls({url,wp,action,label}){
         const summary=summaryRow(key);
         const totalsRefreshed=Boolean(summary&&(summaryChanged||summary!==before||old!==compact(summary.innerText)));
         const settled=!all(grid||document,'[aria-busy=true],.p-datatable-loading-overlay,[data-pc-section=loadingoverlay]').length;
-        if(settled&&Date.now()-lastChange>=300&&(grid?touched:true)&&totalsRefreshed)return {ok:true,refreshed:true,totalsRefreshed:true};
-        if(grid&&touched&&settled&&Date.now()-lastChange>1200)return {ok:true,refreshed:true,totalsRefreshed:false};
+        const now=Date.now();
+        if(settled&&now-Math.max(gridChangedAt,summaryChangedAt)>=300&&(grid?touched:true)&&totalsRefreshed)
+          return {ok:true,refreshed:true,totalsRefreshed:true};
+        detailReady=Boolean(grid&&touched&&settled&&now-gridChangedAt>1200);
+        if(detailReady&&!awaitSummary)return {ok:true,refreshed:true,totalsRefreshed:false};
       }
-      return {ok:true,refreshed:false,totalsRefreshed:false};
+      return {ok:true,refreshed:detailReady,totalsRefreshed:false};
     }finally{watcher.disconnect();}
   }
   if(action==='initial'){
@@ -205,7 +208,7 @@ export async function ledgerControls({url,wp,action,label}){
     if(options.length!==1)return {ok:false};
     const host=table.closest('p-table,.p-datatable,[data-pc-name=datatable]')||table.parentElement;
     current.beforeChoosing=new Set(attachedPanels());
-    return refresh(options[0],host,'Filtered');
+    return refresh(options[0],host,'Filtered',waitForSummary);
   }
   return {ok:false};
 }
@@ -239,11 +242,11 @@ export async function ledgerYearRanges({run,id,url,wp,years,checkpoint}){
   return {choices:[...choices],unconfirmed};
 }
 
-export async function selectLedgerMonth({run,id,url,wp,month,checkpoint}){
+export async function selectLedgerMonth({run,id,url,wp,month,checkpoint,waitForSummary=false}){
   const label=ledgerMonthLabel(month);
   const act=async action=>{
     await checkpoint();
-    const value=await run(id,ledgerControls,{url,wp,action,label});
+    const value=await run(id,ledgerControls,{url,wp,action,label,waitForSummary});
     if(value?.identityError)throw Object.assign(Error('NPWP pada buku besar berubah.'),{code:'IDENTITY'});
     return value;
   };

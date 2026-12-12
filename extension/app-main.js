@@ -1,26 +1,31 @@
-import {forms,catalogue,sources,readCaptureId,filePage,rowsOf,rowsInColumnOrder,checkIdentity,reportSource,taxpayerName,visibleTables,csvCell} from './app-data.js';
+import {forms,catalogue,sources,readCaptureId,rowsOf,rowsInColumnOrder,checkIdentity,reportSource,taxpayerName,visibleTables,csvCell} from './app-data.js';
+import {submittedSourceFile} from './app-spt-data-file.js';
 import * as vault from './app-vault.js';
 import {putHandoff, removeExpiredHandoffs} from './app-handoff.js';
 import {createPackage,sha256} from './archive/package.js';
 import {batchCollector} from './app-batch.js';
 import {appendPackageEntry,finishOpenTable,isSptList,metaForSelection,packagePath,selectSptListRows} from './app-package-entries.js';
 import {checkLedgerScope,ledgerSelectionText,selectLedgerRows} from './ledger-status.js';
-import {planSptDetails} from './app-spt-plan.js';
-import {stageSptSource,finishSptSources} from './app-spt-snapshots.js';
-import {sptNavigation} from './app-spt-navigation.js';
+import {completeSubmittedDirectory,matchesCompletedSptVersion,matchesInspectedSptVersion,planSptDetails,sptListContext,submittedRowKey} from './app-spt-plan.js';
+import {stageSptSource,finishSptSources,sptResumePrefixes,matchesResumedSptPage} from './app-spt-snapshots.js';
+import {sptNavigation,validateSptPartLimit} from './app-spt-navigation.js';
 import {collectSptQueue,sptDirectory} from './app-spt-directory.js';
 import {findSubmittedTab,readSubmittedPreview} from './app-spt-preview.js';
 import {wpPreview,renderWpPreview} from './app-wp-preview.js';
-import {previewKind,sameScope,wholePreview,coversRows,savedPages,removePreview,previewWriter} from './app-spt-progress.js';
+import {previewKind,sameScope,wholePreview,coversSubmittedRows,savedPages,removePreview,previewWriter} from './app-spt-progress.js';
 import {openSourcePreview,supportedSources} from './app-open-sources.js';
-import {openHomeModule} from './app-home-navigation.js';
+import {openHomeModule,reloadCoretaxDocument,taxpayerSearchUrl,waitForSubmitted} from './app-home-navigation.js';
 import {planHomeCapture,verifyHomeRowOwners} from './app-home-plan.js';
 import {collectHomeSources} from './app-home-sources.js';
-import {readHomeAccount,watchHomeAccount} from './app-home-session.js';
-import {collectHomeWithholding} from './app-home-withholding.js';
-import {finishHomeTable} from './app-home-coverage.js';
-import {resultAssignment,sameSptAssignment,verifiedIndexItems,recoverSptResult,remainingSptChecks,readPreviousSptPackage} from './app-spt-results.js';
+import {isHomeTab,readHomeAccount,watchHomeAccount} from './app-home-session.js';
+import {collectHomeWithholding,withholdingReportUrl} from './app-home-withholding.js';
+import {finishHomeTable,homeDigest} from './app-home-coverage.js';
+import {resultAssignment,sameSptAssignment,verifiedIndexItems,recoverSptResult,recoverSptForResume,remainingSptChecks,readPreviousSptPackage} from './app-spt-results.js';
+import {readZipRecovery} from './app-zip-recovery.js';
+import {seedZipSources} from './app-zip-source-seed.js';
 import {captureProgress,durationLabel} from './app-task-progress.js';
+import {hasVatSummaryValues} from './analisis/vat-snapshot.js';
+import {collectDirectCapture,formatDirectEntry,mergeDirectRegistration} from './app-direct-capture.js';
 
 const $ = id => document.getElementById(id);
 const coretax = 'https://coretax.intranet.pajak.go.id';
@@ -38,9 +43,41 @@ const val = id => $(id).value.trim();
 const formatDate = ts => new Date(ts).toLocaleString('id-ID');
 const taskProgress = captureProgress({panel:$('capture-progress'),bar:$('progress'),
   label:$('progress-label'),estimate:$('progress-estimate')});
-function showSptLoading(status, ms, part='daftar SPT') {
-  const text='Menunggu Coretax selesai memuat '+part+'… Sisa batas tunggu '+durationLabel(ms/1000)+'.';
+function startTiming() {
+  const start=performance.now();
+  const record={mulai:new Date().toISOString(),selesai:null,durasiMs:null};
+  let active=null,offset=0;
+  const stamp=()=>({waktu:new Date().toISOString(),ms:Math.round(performance.now()-start)});
+  function closeStage({waktu,ms}){
+    if(!active)return;
+    active.selesai=waktu;
+    active.durasiMs=ms-offset;
+    active=null;
+  }
+  return {record,
+    stage(kode){
+      if(active?.kode===kode)return;
+      const mark=stamp();
+      closeStage(mark);
+      offset=mark.ms;
+      active={kode,mulai:mark.waktu,selesai:null,durasiMs:null};
+      (record.tahap ||= []).push(active);
+    },
+    finish(){
+      const mark=stamp();
+      closeStage(mark);
+      record.selesai=mark.waktu;
+      record.durasiMs=mark.ms;
+      return record;
+    }
+  };
+}
+function showCaptureStatus(status,text) {
+  if(paused&&status===$('status'))return;
   if(status.textContent!==text)status.textContent=text;
+}
+function showSptLoading(status, ms, part='daftar SPT') {
+  showCaptureStatus(status,'Menunggu Coretax selesai memuat '+part+'… Sisa batas tunggu '+durationLabel(ms/1000)+'.');
 }
 function indexProgress(items, scope, route, limit) {
   const prior=items.find(item=>wholePreview(item.proof?.daftarPratinjau) &&
@@ -141,7 +178,7 @@ function captureOwner() {
 function sourceChanged() {
   const allowed = checked('sources');
   $('ledger-options').hidden=!allowed.some(id=>id==='bb' || id==='bbtotal');
-  choices($('source'),Object.entries(sources).filter(([id]) => allowed.includes(id)));
+  choices($('source'),Object.entries(sources).filter(([id]) => id!=='bpterbit'&&allowed.includes(id)));
   choices($('spt'),forms.filter(([id]) => checked('forms').includes(id)));
   $('spt-field').hidden = val('source')!=='sptisi';
   $('list-types-hint').hidden=!isSptList(val('source'));
@@ -187,7 +224,7 @@ function addEntry(info,page,name,origin) {
 function appendCapture(items,owner,info,page,name,origin) {
   if (info.wp !== owner || items.some(entry => entry.wp !== info.wp)) throw Error('NPWP berubah saat membaca sumber. Periksa kembali WP dan ulangi pembacaan.');
   const rows = rowsOf(page);
-  if(!rows.length && !((info.detailProof || info.source==='sptdaftar' && info.proof?.daftarPratinjau || info.proof?.dariBeranda?.kosongPadaSumber) && info.proof?.nolPadaSumber && page.Payload?.TotalRecords===0))
+  if(!rows.length && !((info.detailProof || info.source==='sptdaftar' && (info.proof?.daftarPratinjau || info.proof?.daftarEkspor) || info.proof?.dariBeranda?.kosongPadaSumber) && info.proof?.nolPadaSumber && page.Payload?.TotalRecords===0))
     throw Error('Tabel kosong. Belum ada baris yang dapat ditambahkan.');
   if(info.proof?.dariBeranda)verifyHomeRowOwners(rows,{source:info.source,wp:info.wp});
   else checkIdentity(rows,info.wp);
@@ -196,7 +233,9 @@ function appendCapture(items,owner,info,page,name,origin) {
     ['masapajak','periodepajak','taxperiod','taxperiodcode','tahunpajak','taxyear'].includes(key.toLowerCase().replace(/[^a-z]/g,'')) && value!=null && String(value).trim()!==''))) {
     throw Error('Sumber ini memuat masa atau tahun pajak. Lepaskan pilihan tanpa masa dan cocokkan periode.');
   }
-  items.push({...info,...(info.detailProof?{sptAssignment:info.sptAssignment||previewScope()}:{}),page,name,origin,...reportSource(page),id:crypto.randomUUID()});
+  const counts=reportSource(page);
+  if(info.detailProof && info.proof?.rentangTampilan)counts.total=info.proof.rentangTampilan.total;
+  items.push({...info,...(info.detailProof?{sptAssignment:info.sptAssignment||previewScope()}:{}),page,name,origin,...counts,id:crypto.randomUUID()});
 }
 function renderQueue() {
   $('ids').readOnly = queue.length>0 || busy;
@@ -243,25 +282,31 @@ async function checkTabs() {
   }
   $('list-tables').disabled = !tabs.length; $('open-coretax').hidden = !!tabs.length || !ext;
 }
-function isHomeTab(tab){
-  return [coretax+'/home/id-ID/',coretax+'/home/id-ID'].includes(tab.url?.split(/[?#]/,1)[0]);
-}
 async function findHomeTab(coretaxTabs){
   if(!ext)return null;
   const homes=(coretaxTabs??await ext.tabs.query({url:coretax+'/home/id-ID*'})).filter(isHomeTab);
   return homes.find(tab=>tab.id===Number(val('tab'))) || homes.find(tab=>tab.active) || homes[0] || null;
 }
-async function verifiedHomeDirectory(home,wp,checkpoint,owned){
-  const result=await openHomeModule({ext,homeTab:home,wp,checkpoint,onTab:id=>owned.add(id)});
-  return {id:result.tabId,url:result.url};
+async function verifiedHomeDirectory(home,wp,checkpoint,onSearch){
+  const result=await openHomeModule({ext,homeTab:home,wp,checkpoint,onSearch,reuseTab:true});
+  return {id:result.tabId,url:result.url,draftUrl:result.draftUrl};
 }
-async function closeWorkTabs(owned){
-  for(const id of owned){
-    try{
-      const tab=await ext.tabs.get(id);
-      if(new URL(tab.url).origin===coretax)await ext.tabs.remove(id);
-    }catch{}
-  }
+async function moveCoretaxTab(tabId,url,from,check){
+  await check();
+  const tab=await ext.tabs.get(tabId);
+  if(!from.includes(tab.url) || tab.pendingUrl && !from.includes(tab.pendingUrl) && tab.pendingUrl!==url)
+    throw Object.assign(Error('Tab Coretax berpindah saat pembacaan.'),{code:'SCOPE'});
+  if(tab.url!==url || tab.pendingUrl && tab.pendingUrl!==url)await ext.tabs.update(tabId,{url});
+}
+async function returnCoretaxHome(home,from,check){
+  await moveCoretaxTab(home.id,home.url,from,check);
+  const deadline=Date.now()+15000;
+  do{
+    await check();
+    if((await ext.tabs.get(home.id)).url===home.url){await check(true);return;}
+    await sleep(160);
+  }while(Date.now()<deadline);
+  throw Object.assign(Error('Beranda Coretax belum terbuka kembali. Periksa sesi akun sebelum melanjutkan.'),{code:'HOME_ACCOUNT'});
 }
 async function tabNow() {
   if (!ext || !val('tab')) throw new Error('Pilih tab Coretax terlebih dahulu.');
@@ -355,7 +400,15 @@ async function importFiles() {
   if (busy || paging || autoSpt || batch.active) throw new Error('Selesaikan tarikan aktif terlebih dahulu.');
   const info = scope();
   for (const file of files) {
-    try { addEntry(info,filePage(file.name,await file.text()),file.name,'Ekspor lokal'); }
+    try {
+      const pages=submittedSourceFile(file.name,await file.text(),info);
+      if (busy || paging || autoSpt || batch.active || otherSources.active || JSON.stringify(info)!==JSON.stringify(scope())) {
+        throw Error('Penugasan atau sumber berubah. Periksa pilihan sebelum menambahkan berkas kembali.');
+      }
+      const added=[];
+      for (const {page,proof} of pages) appendCapture(added,info.wp,{...info,...(proof?{proof}:{})},page,file.name,'Ekspor lokal');
+      queue.push(...added);
+    }
     catch(e) { message(file.name+' · '+e.message,true); }
   }
   $('scope-ok').checked = false; scopeChanged();
@@ -543,19 +596,21 @@ async function withPreviewLock(fn){
     if(!lock)throw Error('Pembacaan SPT sedang berjalan di tab lain.');return fn();
   });
 }
-function stagePreview(wp,range,fresh,report,old,binding=null,items=queue,append=addEntry){
-  if(old.length && (binding || report.note || report.filtered) &&
+function stagePreview(wp,range,fresh,report,old,binding=null,items=queue,append=addEntry,replaceVerified=false){
+  if(old.length && !(replaceVerified&&wholePreview(report)) && (binding || report.note || report.filtered) &&
       (old.some(e=>{const prior=e.proof.daftarPratinjau;return wholePreview(prior)&&!wholePreview(report) ||
         prior.fromFirst&&!report.fromFirst || !prior.filtered&&report.filtered;}) ||
-       !coversRows(old.map(e=>rowsOf(e.page)),fresh.map(d=>d.rows))))return false;
+       !coversSubmittedRows(old.map(e=>rowsOf(e.page)),fresh.map(d=>d.rows))))return false;
   const batchId=crypto.randomUUID();
   for(const [i,data] of fresh.entries()){
     const zero=data.range?.total===0 && !data.rows.length;
+    const hasMore=data.canAdvance || data.range?.last<data.range?.total;
     const proof={daftarPratinjau:{...report,id:batchId},indexScope:data.indexScope,ownerEvidence:data.ownerEvidence,columns:data.columns,
       halamanDaftar:i+1,...(data.range?{rentangDaftar:data.range}:{}),...(data.pageNumber?{nomorHalamanSumber:data.pageNumber}:{}),
       ...(zero?{nolPadaSumber:true}:{}),
-      ...(i===fresh.length-1 && data.canAdvance?{morePagesAvailable:true}:{})};
-    append({wp,source:'sptdaftar',spt:'',period:range,proof,sptAssignment:binding?.scope||previewScope(),...(binding?{previewBinding:binding}:{})},{Payload:{Data:data.rows,...(zero?{TotalRecords:0}:{})}},'Daftar SPT Dilaporkan · halaman pratinjau '+(i+1),'Tabel tampak');
+      ...(i===fresh.length-1 && hasMore?{morePagesAvailable:true}:{})};
+    append({wp,source:'sptdaftar',spt:'',period:range,proof,sptAssignment:binding?.scope||previewScope(),...(binding?{previewBinding:binding}:{}),
+      ...(data.viewLinks?.some(Boolean)?{sptViewLinks:data.viewLinks}:{})},{Payload:{Data:data.rows,...(zero?{TotalRecords:0}:{})}},'Daftar SPT Dilaporkan · halaman pratinjau '+(i+1),'Tabel tampak');
   }
   const first=items[items.length-fresh.length];
   for(const prior of old){
@@ -576,7 +631,7 @@ async function restorePreview(id){
     const pages=savedPages(records,draft),old=queue.filter(e=>e.period===scope.period && e.wp===scope.wp && e.proof?.daftarPratinjau);
     const used=stagePreview(scope.wp,scope.period,pages,draft.report,old,{scope,route:draft.route});
     renderQueue();showPreview();$('preview-read-status').textContent=used?
-      'Halaman tersimpan dimuat ke antrean. Periksa cakupannya sebelum memilih Mulai tarik.':'Daftar di antrean tetap digunakan karena cakupannya lebih lengkap.';
+      'Halaman tersimpan dimuat ke antrean. Periksa cakupannya sebelum memilih Tarik lewat halaman Coretax.':'Daftar di antrean tetap digunakan karena cakupannya lebih lengkap.';
   });
 }
 async function previewFromTab(force=false,resumeId=null,home=null){
@@ -598,19 +653,23 @@ async function previewFromTab(force=false,resumeId=null,home=null){
     if(!sameScope(scope,previewScope()) || !$('consent').checked || sourceSelection!==checked('sources').join('|') || saveProgress&&!$('preview-save').checked)
       throw Error('WP, pernyataan kerahasiaan atau pilihan data berubah. Buka kembali pratinjau.');
   };
-  await navigator.locks.request('scv2-spt-navigation',{ifAvailable:true},async lock=>{
+  const preview=()=>navigator.locks.request('scv2-spt-navigation',{ifAvailable:true},async lock=>{
     if(!lock || autoSpt)throw Error('Tunggu sampai pembacaan SPT yang sedang berjalan selesai.');
-    check();autoSpt=true;jobButtons();renderPreviewRecovery();const checkpoint=sptPlayback(actions,status,check),fresh=[];
+    check();autoSpt=true;jobButtons();renderPreviewRecovery();
+    const playback=sptPlayback(actions,status,check),fresh=[],profileItems=[];
+    let tab,session,searchStarted=false;
+    const checkpoint=async()=>{await playback();await session?.checkpoint();};
+    const restore=async force=>{await playback(true);await session.checkpoint(force);};
     let writer=null,storageError='',keptSaved=false;
-    const owned=new Set(),profileItems=[];
     try{
       taskProgress.start('Mencari Wajib Pajak');
       status.textContent='Mencari daftar SPT Dilaporkan untuk WP yang dipilih…';
-      const tab=home?await verifiedHomeDirectory(home,wp,checkpoint,owned):await findSubmittedTab(ext,wp,chosenPreviewTab,checkpoint);
+      if(home)session=await watchHomeAccount({ext,homeTabId:home.id,singleTab:true});
+      tab=home?await verifiedHomeDirectory(home,wp,checkpoint,()=>{searchStarted=true;}):await findSubmittedTab(ext,wp,chosenPreviewTab,checkpoint);
       if(!tab){status.textContent='';if(force)throw Error('Tab daftar SPT Dilaporkan belum ditemukan.');return showPreview();}
       if(home){
         await collectHomeSources({ext,origin:coretax,tabId:tab.id,wp,period:range,sources:['info','klu'],types:checked('forms'),items:profileItems,checkpoint,
-          enqueue:(info,page,name,origin)=>appendCapture(profileItems,wp,info,page,name,origin)});
+          stopCheckpoint:restore,reuseTab:true,enqueue:(info,page,name,origin)=>appendCapture(profileItems,wp,info,page,name,origin)});
         if(!previewIndex){showPreview(profileItems);status.textContent='NPWP ditemukan. Klik Mulai tarik untuk membaca sumber pilihan.';return;}
       }
       const route=new URL(tab.url).pathname;
@@ -656,13 +715,23 @@ async function previewFromTab(force=false,resumeId=null,home=null){
       }
       if(plan.entries.length){showPreview();message(error.message,true);}else throw error;
     }finally{
+      if(searchStarted){
+        try{await returnCoretaxHome(home,[home.url,taxpayerSearchUrl,tab?.url,tab?.draftUrl].filter(Boolean),restore);}
+        catch(error){
+          const note=error.code==='HOME_ACCOUNT'?error.message:'Periksa tab Coretax dan buka beranda sebelum mengulang pratinjau.';
+          status.textContent=[status.textContent,note].filter(Boolean).join(' ');
+        }
+      }
       taskProgress.hide();
-      await closeWorkTabs(owned);
       actions.replaceChildren();autoSpt=false;jobButtons();
       if(writer){try{await refresh();}catch(error){storageError=error.message;}}
       renderPreviewRecovery();
       if(storageError){status.textContent='Kemajuan terakhir belum tersimpan di perangkat. '+storageError;message(status.textContent,true);}
     }
+  });
+  return navigator.locks.request('scv2-capture-job',{ifAvailable:true},lock=>{
+    if(!lock)throw Error('Tarikan sedang berjalan pada tab penarik lainnya.');
+    return preview();
   });
 }
 async function previewSelectedSources(){
@@ -704,7 +773,7 @@ function showSptPlan(box,{counts,documents},fromHome=false) {
     const navigate=Boolean(ext && checked('sources').includes('sptisi')),selection=captureSelection();
     const pageLimit=document.createElement('input'),reread=document.createElement('input');
     if(navigate){
-      pageLimit.type='number';pageLimit.min='1';pageLimit.max='100';pageLimit.value=selection.limit;
+      pageLimit.type='number';pageLimit.min='1';pageLimit.step='1';pageLimit.value=selection.limit;
       if(fromHome&&!selection.customPartLimit){pageLimit.value='';pageLimit.placeholder='Semua halaman';}
       pageLimit.oninput=()=>{selection.customPartLimit=Boolean(pageLimit.value);selection.limit=pageLimit.value?Number(pageLimit.value):100;};
       const label=document.createElement('label');label.append('Halaman maksimal per bagian SPT'+(fromHome?' (opsional)':''),pageLimit);panel.append(label);
@@ -777,7 +846,7 @@ function sptErrorText(error) {
 function sptProof(doc,result){
   return {recordId:result.recordId,receipt:result.receipt,period:doc.period,revision:doc.revision,
     part:result.part,label:result.label,docKey:doc.key,...(result.localId?{localId:result.localId}:{}),
-    ...(doc.linkedRow && result.recordId && result.linkedRecordId===result.recordId?{dariTautanDaftar:true}:{}),
+    ...(doc.linkedRow && (result.linkedFormIdentity || result.recordId && result.linkedRecordId===result.recordId)?{dariTautanDaftar:true}:{}),
     ...(result.identityBasis?{dasarIdentitas:result.identityBasis}:{})};
 }
 function sptPlayback(actions,status,check){
@@ -787,54 +856,131 @@ function sptPlayback(actions,status,check){
     status.textContent=paused?'Pembacaan dijeda pada batas langkah.':'Pembacaan dilanjutkan.';});
   const halt=button('Hentikan pembacaan SPT',()=>{stopped=true;halt.disabled=true;});
   actions.replaceChildren(pause,halt);
-  return async()=>{
+  return async(restoring=false)=>{
     do{
       check();
       if(val('tab')!==startTab)throw Object.assign(Error('Tab sumber yang dipilih berubah.'),{code:'SCOPE'});
-      if(stopped)throw Object.assign(Error('Pembacaan dihentikan.'),{code:'STOP'});
-      if(paused)await sleep(100);
-    }while(paused);
+      if(stopped&&!restoring)throw Object.assign(Error('Pembacaan dihentikan.'),{code:'STOP'});
+      if(paused&&!restoring)await sleep(100);
+    }while(paused&&!restoring);
   };
 }
-function sptPageSink(doc,wp,range,status,{items=queue,append=addEntry,assignment=previewScope()}={}){
-  let pages=0,previous=null,first=null,reused=0;
-  const observed=new Set(),issues=[];
+function sptPageSink(doc,wp,range,status,{items=queue,append=addEntry,assignment=previewScope(),reusePrefix=false,reuseVatSummary=false,touch=()=>{}}={}){
+  let pages=0,previous=null,first=null,reused=0,matchedPages=0;
+  let vatSummaryRead=false,formVerified=false;
+  let currentPass,priorPass,prefix,matched=[],wholePass=false;
+  let recordId=doc.recordId||'',receipt=doc.receipt||'';
+  const prefixes=reusePrefix?sptResumePrefixes(items.filter(e=>e.source==='sptisi'&&e.wp===wp&&e.period===range&&e.spt===doc.type&&
+    e.detailProof?.docKey===doc.key&&e.sptAssignment&&sameSptAssignment(e.sptAssignment,assignment))):new Map();
+  const observed=new Set(),discovered=new Set(),covered=new Set(),issues=[];
   const index=items.find(e=>e.source==='sptdaftar' && e.wp===wp && e.period===range);
-  function remember(part,failed){
+  function remember(part,error){
     if(!index || !part)return;
+    touch(index);
     index.sptAssignment=assignment;
     const notes=index.sptObservedParts ||= [];
-    const existing=notes.find(n=>n.docKey===doc.key && n.cap.konteks.spt.recordId===doc.recordId && n.cap.konteks.spt.nomor===doc.receipt && n.cap.konteks.bagian===part);
-    if(existing){if(failed)existing.failed=true;return;}
-    notes.push({docKey:doc.key,failed,cap:{konteks:{npwp:wp,bagian:part,spt:{recordId:doc.recordId,nomor:doc.receipt,jenis:doc.type,masa:doc.period,pemb:doc.revision}}}});
+    const spt={recordId:recordId||null,nomor:receipt||null,jenis:doc.type,masa:doc.period,pemb:doc.revision};
+    const existing=notes.find(n=>n.docKey===doc.key && n.cap.konteks.spt.recordId===spt.recordId && n.cap.konteks.spt.nomor===spt.nomor && n.cap.konteks.bagian===part);
+    const failure=error?{failed:true,keterangan:sptErrorText(error)}:{};
+    if(existing){delete existing.recoveryResultId;Object.assign(existing,failure);return;}
+    notes.push({docKey:doc.key,failed:false,...failure,cap:{konteks:{npwp:wp,bagian:part,spt}}});
+  }
+  function savePage({info,page,label}){
+    append(info,page,label,'Tabel tampak');
+    const entry=items.at(-1);first ||= entry;
+    if(previous?.proof.urutan.id===info.proof.urutan.id && Object.hasOwn(previous.proof,'morePagesAvailable')){
+      delete previous.proof.morePagesAvailable;touch(previous);
+    }
+    previous=entry;
   }
   return {
-    onSections(sections){for(const s of sections)remember(s.part,false);},
-    onReuse(){reused++;},
-    onCovered(pass){if(previous?.proof.urutan.id===pass)previous.proof.akhirTampilan=true;},
+    onSections(sections,identity){
+      formVerified ||= Boolean(identity);
+      recordId ||= identity?.recordId||'';
+      receipt ||= identity?.receipt||'';
+      for(const s of sections){discovered.add(s.part);remember(s.part);}
+    },
+    onReuse(section){
+      reused++;
+      if(section.part==='induk'&&reuseVatSummary)vatSummaryRead=true;
+      else covered.add(section.part);
+    },
+    onCovered(pass){
+      if(currentPass===pass&&previous?.proof.urutan.id===(priorPass||pass)){
+        previous.proof.akhirTampilan=true;touch(previous);
+        if(wholePass)covered.add(previous.detailProof.part);
+      }
+    },
     onPage(result){
       const proof={urutan:{id:result.pass,halaman:result.page},columns:result.columns,
         morePagesAvailable:result.paging==='next',...(result.zero?{nolPadaSumber:true}:{}),...(result.page===1 && result.atStart?{awalTampilan:true}:{}),
+        ...(result.recheckedStatus?{statusBuktiDiperiksaUlang:true}:{}),
+        ...(result.range?{rentangTampilan:result.range}:{}),
         ...(result.filtered?{filterTampilan:true}:{})};
       const info={wp,source:'sptisi',spt:doc.type,period:range,sptAssignment:assignment,detailProof:sptProof(doc,result),proof};
-      const page={Payload:{Data:result.rows,...(result.zero?{TotalRecords:0}:{})}};
-      append(info,page,result.label+' · halaman pengambilan '+result.page,'Tabel tampak');
-      const entry=items.at(-1);first ||= entry;
-      if(previous?.proof.urutan.id===result.pass)delete previous.proof.morePagesAvailable;
-      previous=entry;pages++;observed.add(result.part);if(items===queue)renderQueue();
-      status.textContent=result.label+' · halaman '+result.page+' tersimpan.';
+      const page={Payload:result.vatFooter?result.rows[0]:{Data:result.rows,...(result.zero?{TotalRecords:0}:{})}};
+      const item={info,page,label:result.label+' · halaman pengambilan '+result.page};
+      if(currentPass!==result.pass){
+        currentPass=result.pass;priorPass=null;matched=[];prefix=prefixes.get(result.part);
+        wholePass=result.page===1&&result.atStart;
+      }
+      if(result.filtered)wholePass=false;
+      recordId ||= result.recordId||'';receipt ||= result.receipt||'';
+      pages++;observed.add(result.part);
+      if(doc.type==='VAT_VATR'&&result.part==='induk'&&hasVatSummaryValues(result.rows))vatSummaryRead=true;
+      if(prefix){
+        const saved=prefix[result.page-1];
+        if(saved&&matched.length===result.page-1&&matchesResumedSptPage(saved,info,page)){
+          matched.push(item);
+          return {text:result.label+' · halaman '+result.page+' cocok dengan simpanan.',needsPersist:false};
+        }
+        if(result.page===prefix.length+1&&matched.length===prefix.length&&!proof.filterTampilan){
+          for(const [index,saved] of prefix.entries()){
+            const observedProof=matched[index].info.proof,range=observedProof.rentangTampilan;
+            if(range&&!saved.proof.rentangTampilan){
+              saved.proof.rentangTampilan=range;
+              saved.total=range.total;
+              touch(saved);
+            }
+            if(observedProof.statusBuktiDiperiksaUlang&&!saved.proof.statusBuktiDiperiksaUlang){
+              saved.proof.statusBuktiDiperiksaUlang=true;
+              touch(saved);
+            }
+          }
+          previous=prefix.at(-1);priorPass=previous.proof.urutan.id;matchedPages+=matched.length;
+          proof.halamanLamaCocok=matched.length;
+        }else{
+          for(const buffered of matched)savePage(buffered);
+        }
+        prefix=null;matched=[];
+      }
+      if(priorPass)proof.urutan.id=priorPass;
+      savePage(item);
+      const saved=result.label+' · halaman '+result.page+' tersimpan.';
+      if(items===queue){renderQueue();status.textContent=saved;}
+      return {text:saved,needsPersist:true};
     },
-    onIssue(section,error){remember(section.part,true);issues.push(section.label+' · '+sptErrorText(error));},
+    onIssue(section,error){remember(section.part,error);issues.push(section.label+' · '+sptErrorText(error));},
     finish(error){
       if(error)issues.push(sptErrorText(error));
-      const note=[observed.size+' bagian dan '+pages+' halaman terbaca.',...(reused?[reused+' bagian dari antrean dipakai kembali.']:[]),...issues].join(' ');
+      const note=[observed.size+' bagian dan '+pages+' halaman terbaca.',...(reused?[reused+' bagian dari antrean dipakai kembali.']:[]),
+        ...(matchedPages?[matchedPages+' halaman lama cocok dan dipakai kembali.']:[]),...issues].join(' ');
       if(issues.length){
         const source=first || index;
-        const text=doc.period+' · pembetulan '+doc.revision+' · '+note;
-        if(source)(source.sptAutoChecks ||= []).push({type:doc.type,pesan:text});
+        const label=forms.find(([type])=>type===doc.type)?.[1]||doc.type;
+        const text=label+' · '+doc.period+' · pembetulan '+doc.revision+' · '+note;
+        if(source){
+          const konteksSpt={jenis:doc.type,masa:doc.period,pembetulan:doc.revision,
+            formulirTerverifikasi:formVerified,bagianTerbaca:observed.size,halamanTerbaca:pages};
+          (source.sptAutoChecks ||= []).push({type:doc.type,pesan:text,konteksSpt});touch(source);
+        }
         message(text,true);
       }
-      return {note,pages,issues,reused};
+      const inspected=!issues.length && (recordId||receipt) && discovered.has('induk') &&
+        (covered.has('induk')||vatSummaryRead) && [...discovered].every(part=>part==='induk'||covered.has(part)) &&
+        doc.parts.every(part=>discovered.has(part.name));
+      const proof=inspected?{recordId,receipt,parts:[...discovered].sort()}:null;
+      return {note,pages,issues,reused,covered,...(proof?(covered.has('induk')?{completion:proof}:{inspection:proof}):{})};
     }
   };
 }
@@ -847,19 +993,64 @@ function currentSptParts(docs,reread){
     return [doc.key,new Set(reread?[]:match.parts.filter(p=>p.status==='ready').map(p=>p.name))];
   }));
 }
-async function collectVersions({tab,wp,bounds,docs,parts,limit,indexLimit,checkpoint,createSink,status,allowLinkedReturn=false,showProgress=false,reopenWorkTab}){
+function groupSptIndexRows(wp,viewRows){
+  const groups=new Map();
+  for(const viewRow of viewRows){
+    const {type,period,revision}=sptListContext(viewRow.row);
+    const key=JSON.stringify([wp,type,period?.label,revision]);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(viewRow);
+  }
+  return groups;
+}
+async function collectVersions({tab,wp,bounds,docs,parts,limit,indexLimit,checkpoint,stopCheckpoint,createSink,onComplete,onDeferred,status,allowLinkedReturn=false,sameTab=false,viewRowsByVersion=new Map(),showProgress=false,reopenWorkTab}){
+  let pagesChecked=0;
+  let versionsWithPages=null;
+  const linked=docs.filter(doc=>doc.linkedRow && !doc.recordId && !doc.receipt).length;
+  const describeProgress=()=>taskProgress.describe([
+    linked>0?'Antrean memuat '+linked+' versi untuk dicocokkan lewat formulir':'',
+    versionsWithPages!==null?versionsWithPages+' versi menghasilkan halaman':'',
+    pagesChecked>0?pagesChecked+' halaman SPT diperiksa':''
+  ].filter(Boolean).join(' · '));
   if(showProgress){
     taskProgress.start('Mengambil induk dan lampiran SPT');
     taskProgress.update(0,docs.length,'versi SPT');
+    describeProgress();
   }
-  const directory=await sptDirectory(ext,tab.id,wp,{expectedUrl:tab.url,workTab:allowLinkedReturn,checkpoint,reopenWorkTab,
-    onLoading:ms=>showSptLoading(status,ms)});
-  const candidates=docs.map(doc=>({doc,navigation:sptNavigation({ext,wp,period:bounds,doc,allowLinkedReturn,
-    onLoading:ms=>showSptLoading(status,ms,'formulir SPT')})}));
-  return collectSptQueue({directory,candidates,limit,indexLimit,checkpoint,
-    createSink:c=>({...createSink(c.doc),skipParts:parts.get(c.doc.key)}),
-    onOpen:c=>{status.textContent='Membuka SPT '+c.doc.period+' · pembetulan '+c.doc.revision+'…';},
-    onSettled:showProgress?done=>taskProgress.update(done,docs.length,'versi SPT'):undefined});
+  const recordDeferred=(versions,error)=>{
+    const pesan=versions.length+' versi SPT belum dicoba dibuka. '+sptErrorText(error);
+    message(pesan,true);
+    onDeferred?.({pesan,versiSpt:versions.map(doc=>({jenis:doc.type,masa:doc.period,pembetulan:doc.revision}))});
+  };
+  let directory;
+  try{
+    directory=await sptDirectory(ext,tab.id,wp,{expectedUrl:tab.url,workTab:allowLinkedReturn,checkpoint,reopenWorkTab,
+      onLoading:ms=>showSptLoading(status,ms)});
+  }catch(error){
+    if(docs.length)recordDeferred(docs,error);
+    throw error;
+  }
+  const candidates=docs.map(doc=>({doc,navigation:sptNavigation({ext,wp,period:bounds,doc,allowLinkedReturn,sameTab,
+    viewRows:viewRowsByVersion.get(doc.key),onLoading:(ms,part)=>{
+      const label=part==='induk'?' · induk':part?' · lampiran '+part.toUpperCase():'';
+      showSptLoading(status,ms,'formulir SPT '+doc.period+' · pembetulan '+doc.revision+label);
+    }})}));
+  return collectSptQueue({directory,candidates,limit,indexLimit,checkpoint,stopCheckpoint,onComplete,onDeferred:recordDeferred,
+    createSink:c=>{
+      const sink=createSink(c.doc);
+      return {...sink,skipParts:parts.get(c.doc.key),async onPage(data){
+        await sink.onPage(data);
+        if(showProgress){pagesChecked++;describeProgress();}
+      }};
+    },
+    onSearch:()=>showCaptureStatus(status,'Mencari versi berikutnya pada daftar SPT…'),
+    onOpen:c=>showCaptureStatus(status,'Membuka SPT '+c.doc.period+' · pembetulan '+c.doc.revision+'…'),
+    onRestore:()=>showCaptureStatus(status,'Kembali ke daftar SPT…'),
+    onSettled:showProgress?(done,withPages)=>{
+      versionsWithPages=withPages;
+      taskProgress.update(done,docs.length,'versi SPT');
+      describeProgress();
+    }:undefined});
 }
 function batchSptControls(selected,pageLimit,directoryLimit,reread){
   const block=document.createElement('div'),actions=document.createElement('div'),status=document.createElement('span');
@@ -868,7 +1059,8 @@ function batchSptControls(selected,pageLimit,directoryLimit,reread){
     const docs=[...selected.values()],wp=captureOwner(),range=period();
     const limit=Number(pageLimit.value),indexLimit=Number(directoryLimit.value);
     if(!docs.length)throw Error('Pilih sedikitnya satu versi SPT pada daftar.');
-    if([limit,indexLimit].some(n=>!Number.isInteger(n)||n<1||n>100))throw Error('Pilih batas 1–100 halaman untuk daftar dan bagian SPT.');
+    validateSptPartLimit(limit);
+    if(!Number.isInteger(indexLimit)||indexLimit<1||indexLimit>100)throw Error('Pilih batas 1–100 halaman untuk mencari versi pada daftar SPT.');
     const bounds={from:{y:Number(val('year-start')),m:Number(val('month-start'))},to:{y:Number(val('year-end')),m:Number(val('month-end'))}};
     function check(){
       if(!block.isConnected || busy || paging || batch.active || wp!==captureOwner() || range!==period() ||
@@ -883,13 +1075,12 @@ function batchSptControls(selected,pageLimit,directoryLimit,reread){
       try{
         captureSelection().manual=true;
         const tab=await tabNow();
-        const result=await collectVersions({tab,wp,bounds,docs,parts,limit,indexLimit,checkpoint,status,
+        const result=await collectVersions({tab,wp,bounds,docs,parts,limit,indexLimit,checkpoint,status,sameTab:true,
           createSink:doc=>sptPageSink(doc,wp,range,status)});
         status.textContent=result.attempted+' dari '+docs.length+' versi diproses. '+result.withPages+' versi menghasilkan '+result.pages+' halaman.'+
           (result.reused?' '+result.reused+' bagian dari antrean dipakai kembali.':'')+
           (result.problem?' '+sptErrorText(result.problem):'');
       }catch(error){
-        for(const doc of docs)sptPageSink(doc,wp,range,status).finish(error);
         status.textContent='0 dari '+docs.length+' versi diproses. '+sptErrorText(error);
       }finally{
         actions.replaceChildren();autoSpt=false;run.disabled=reread.disabled=false;jobButtons();
@@ -903,7 +1094,7 @@ function sptViewControls(doc,pageLimit,reread) {
   status.setAttribute('role','status');
   const wp=captureOwner(),range=period(),periodStart={y:Number(val('year-start')),m:Number(val('month-start'))},
     periodEnd={y:Number(val('year-end')),m:Number(val('month-end'))};
-  const navigation=sptNavigation({ext,wp,period:{from:periodStart,to:periodEnd},doc});
+  const navigation=sptNavigation({ext,wp,period:{from:periodStart,to:periodEnd},doc,sameTab:true});
   const errorText=sptErrorText;
   function check() {
     if (!block.isConnected || busy || paging || batch.active || otherSources.active || wp!==captureOwner() || range!==period() ||
@@ -954,7 +1145,7 @@ function sptViewControls(doc,pageLimit,reread) {
   const auto=button('Ambil induk dan lampiran',async()=>{
     check();
     const limit=Number(pageLimit.value);
-    if(!Number.isInteger(limit) || limit<1 || limit>100)throw Error('Pilih batas 1–100 halaman per bagian.');
+    validateSptPartLimit(limit);
     if(autoSpt)throw Error('Pembacaan SPT masih berjalan.');
     await withSptLock(async()=>{
       const skipParts=currentSptParts([doc],reread.checked).get(doc.key);captureSelection().manual=true;
@@ -977,7 +1168,10 @@ function sptViewControls(doc,pageLimit,reread) {
 }
 function jobButtons() {
   const disabled=busy || autoSpt || !$('consent').checked || !val('ids') || !$('ids').validity.valid;
-  $('start').disabled = disabled; $('preview').disabled = disabled;
+  const issued=checked('sources').includes('bpterbit');
+  $('start').disabled = disabled||issued; $('preview').disabled = disabled;
+  $('issued-read-hint').hidden=!issued;
+  $('start-direct').disabled = disabled;
   $('pack-queue').disabled = disabled || paging || batch.active || otherSources?.active;
   $('pause').hidden = !busy; $('pause').textContent = paused ? 'Lanjutkan' : 'Jeda';
   $('stop').hidden = !busy;
@@ -986,6 +1180,13 @@ function jobButtons() {
 // Earlier versions kept one plan per WP and advanced a cursor after saving each result.
 function pendingPlans(record) {
   return record.plan ? [record.plan] : record.plans.slice(record.cursor);
+}
+function hasPendingSptRetry(job){
+  return Object.keys(job.acquisition?.sptRetry||{}).length>0;
+}
+function hasPendingCaptureRetry(job){
+  return job.acquisition?.retryIndex===true || job.acquisition?.retryOther===true ||
+    Boolean(job.acquisition?.sptDeferred?.length) || hasPendingSptRetry(job);
 }
 function liveSettings(){
   return JSON.stringify([val('ids'),val('tab'),val('officer'),val('nip'),val('letter'),val('date'),val('basis'),val('role'),
@@ -1002,77 +1203,166 @@ function checkJobAssignment(job){
       $('dedupe').checked!==opts.lewatiDuplikat)
     throw Error('Penugasan atau pilihan data berbeda dari tarikan tersimpan. Gunakan Muat penugasan tersimpan dan periksa kembali pilihan sebelum melanjutkan.');
 }
-async function acquireJob(job,persist){
-  const owned=new Set();
-  try{return await readJobSources(job,persist,owned);}
-  catch(error){owned.delete(error?.keepTabId);throw error;}
-  finally{await closeWorkTabs(owned);}
+function recoveryIndexError(){
+  return Object.assign(Error('Daftar SPT terkini belum terbaca lengkap. Antrean tetap tersimpan untuk diperiksa kembali.'),{code:'RECOVERY_INDEX'});
 }
-async function readJobSources(job,persist,owned){
+async function acquireJob(job,{persist,touch,recordStage},resuming){
   const state=job.acquisition,{scope,selection}=state,{wp,entries}=job.plan;
   const {sumber,jenisSpt,periode}=job.meta.opsi,status=$('status');
+  const recovery=state.zipRecovery,archive=recovery&&await vault.readJobArchive(job.id);
+  if(recovery&&(archive?.id!==recovery.archiveId||!sameSptAssignment(resultAssignment(archive.meta),scope)))
+    throw Error('ZIP pemulihan tidak cocok dengan penugasan yang tersimpan.');
   const initial=liveSettings();
   let session;
-  const checkpoint=async(force=false)=>{
+  const checkpoint=async(force=false,restoring=false)=>{
     do{
       if(initial!==liveSettings()||!$('consent').checked)throw Object.assign(Error('Penugasan atau pilihan sumber berubah. Buka kembali tarikan yang tersimpan.'),{code:'SCOPE'});
-      if(stop)throw Object.assign(Error('Pembacaan dihentikan.'),{code:'STOP'});
-      if(paused)await sleep(100);
-    }while(paused);
+      if(stop&&!restoring)throw Object.assign(Error('Pembacaan dihentikan.'),{code:'STOP'});
+      if(paused&&!restoring)await sleep(100);
+    }while(paused&&!restoring);
     if(session){
       await session.checkpoint(force===true);
       if(session.fingerprint)state.homeAccountFingerprint=session.fingerprint;
     }
   };
+  const stopCheckpoint=force=>checkpoint(force,true);
+  const showAccountWait=ms=>{
+    showCaptureStatus(status,'Memeriksa akun awal di beranda Coretax… Sisa batas tunggu '+durationLabel(ms/1000)+'.');
+  };
   const append=(info,page,name,origin)=>appendCapture(entries,wp,info,page,name,origin);
-  const savePage=async(...args)=>{await checkpoint();append(...args);await persist();};
-  const replacePages=async(previous,...args)=>{
-    await checkpoint();
+  const savePage=async(info,page,name,origin,check=checkpoint)=>{await check();append(info,page,name,origin);await persist();};
+  const replacePages=async(previous,info,page,name,origin,check=checkpoint)=>{
+    await check();
     if(!previous.length||previous.some(item=>!entries.includes(item)))throw Error('Kemajuan tersimpan berubah ketika membaca ulang sumber.');
     const replacement=[];
-    appendCapture(replacement,wp,...args);
+    appendCapture(replacement,wp,info,page,name,origin);
     const before=entries.slice(),next=entries.flatMap(item=>item===previous[0]?replacement:previous.includes(item)?[]:[item]);
     entries.splice(0,entries.length,...next);
     try{await persist();}catch(error){entries.splice(0,entries.length,...before);throw error;}
   };
+  recordStage('cariWp');
   await checkpoint();
   if(!ext)return;
   const coretaxTabs=await ext.tabs.query({url:coretax+'/*'});
   if(!state.route&&entries.length&&entries.every(e=>e.origin==='Ekspor lokal')&&!coretaxTabs.length)return;
   const home=await findHomeTab(coretaxTabs);
+  if(state.direct){
+    if(!home)throw Error('Buka beranda Coretax dan login dengan akun penugasan sebelum menarik tanpa berpindah halaman.');
+    const plan=planHomeCapture({wp,period:periode,sources:sumber,types:jenisSpt});
+    session=await watchHomeAccount({ext,homeTabId:home.id,expectedFingerprint:state.homeAccountFingerprint,
+      onWaiting:showAccountWait,singleTab:true});
+    if(!session.fingerprint)throw Error('Akun Coretax pada beranda belum dapat diperiksa.');
+    state.fromHome=true;
+    state.retryOther=true;
+    job.meta.opsi.metode='Baca dari beranda Coretax tanpa membuka halaman sumber';
+    status.textContent='Mencocokkan WP penugasan dari beranda Coretax…';
+    await checkpoint(true);
+    const result=await collectDirectCapture({ext,home,checkpoint,plan,period:scope.period,
+      includeCancelled:job.meta.opsi.bbBatal,entries,persist,onProgress:request=>{
+        const label=request?sources[request.source]:'Mencoba ulang sekali sumber tertunda';
+        recordStage(request?.source??'ulangSumber');
+        taskProgress.start(label);
+        const version=request?.version;
+        showCaptureStatus(status,label+(version?' · '+version.tahun+' · Pembetulan '+version.pemb+' · '+request.part:
+          request?.periodCode?' · '+request.periodCode+(request.kind?' · '+request.kind:''):
+            request?.kind?' · '+request.year+' · '+request.kind:''));
+      }});
+    state.retryOther=result.pending;
+    state.issues=result.issues;
+    state.unavailableSources=result.unavailable;
+    job.liveChecks=result.issues.map(pesan=>({tingkat:'SEDANG',kode:'SUMBER-TARIKAN',pesan}));
+    await checkpoint(true);
+    return home;
+  }
   if(!home&&!coretaxTabs.length&&!entries.length&&!state.fromHome)
     throw Error('Buka beranda Coretax dan login dengan akun penugasan, lalu pilih Mulai tarik kembali.');
   let homeDirectory=null;
   if(home || state.fromHome){
     if(!home)throw Error('Untuk melanjutkan, buka beranda Coretax dan login kembali dengan akun penugasan.');
     const plan=planHomeCapture({wp,period:periode,sources:sumber,types:jenisSpt});
-    session=await watchHomeAccount({ext,homeTabId:home.id,expectedFingerprint:state.homeAccountFingerprint});
-    await checkpoint(true);
+    session=await watchHomeAccount({ext,homeTabId:home.id,expectedFingerprint:state.homeAccountFingerprint,onWaiting:showAccountWait,singleTab:true});
     state.fromHome=true;
     job.meta.opsi.metode='Penarikan dari beranda Coretax';
     status.textContent='Mencari NPWP penugasan di Coretax…';
-    homeDirectory=await verifiedHomeDirectory(home,plan.wp,checkpoint,owned);
+    homeDirectory=await verifiedHomeDirectory(home,plan.wp,checkpoint);
     await checkpoint();
+    if(archive){
+      const context=await homeDigest([wp,new URL(homeDirectory.url).pathname]);
+      if(recovery.ownerContext&&recovery.ownerContext!==context)
+        throw Error('Tampilan WP di Coretax berbeda dari yang digunakan saat memulihkan antrean.');
+      if(!recovery.ownerContext){
+        const seeded=await seedZipSources(archive,scope,job.meta.opsi,context);
+        await checkpoint();
+        entries.push(...seeded);recovery.ownerContext=context;await persist();
+        if(seeded.length)message(seeded.length+' bagian sumber dari ZIP cocok dengan WP dan siap dipakai kembali.');
+      }
+    }
+  }
+  async function toDirectory(from,check=checkpoint){
+    await moveCoretaxTab(home.id,homeDirectory.url,from,check);
+    await waitForSubmitted(ext,home.id,homeDirectory.url,wp,check);
+    return homeDirectory;
+  }
+  async function toHome(check=checkpoint){
+    const from=[home.url,homeDirectory.url,...(check===stopCheckpoint&&sumber.includes('bplawan')?[withholdingReportUrl]:[])];
+    await returnCoretaxHome(home,from,check);
   }
   const pendingOther=!state.otherDone || Boolean(homeDirectory && state.retryOther);
   const preferSpt=Boolean(homeDirectory && state.otherDone && state.indexDone && !selection.manual && sumber.includes('sptisi'));
-  async function readOtherSources(){
+  async function readOtherSources(selected=sumber,reuse=resuming){
+    recordStage('sumberPendukung');
     status.textContent=homeDirectory?'Membaca sumber pilihan untuk WP yang ditemukan…':'Mencocokkan sumber terpilih dengan tab Coretax yang terbuka…';
+    let activeSourceLabel;
     const other=homeDirectory
-      ? await collectHomeSources({ext,origin:coretax,tabId:homeDirectory.id,wp,period:scope.period,sources:sumber.filter(s=>s!=='bplawan'),types:jenisSpt,items:entries,checkpoint,enqueue:savePage,replace:replacePages,includeCancelled:job.meta.opsi.bbBatal})
+      ? await collectHomeSources({ext,origin:coretax,tabId:homeDirectory.id,draftUrl:homeDirectory.draftUrl,wp,period:scope.period,
+        sources:selected.filter(s=>s!=='bplawan'),types:jenisSpt,items:entries,checkpoint,stopCheckpoint,enqueue:savePage,
+        replace:replacePages,includeCancelled:job.meta.opsi.bbBatal,reuseTab:true,reuseComplete:reuse,onSource:recordStage,
+        onProgress:({label,pages,rows,total,waitingFor,remainingMs})=>{
+          if(label!==activeSourceLabel){activeSourceLabel=label;taskProgress.start(label);}
+          if(pages&&!waitingFor)taskProgress.update(rows,total,'baris sumber');
+          const count=pages?pages+' halaman dan '+rows+' baris terbaca. ':'';
+          const page=waitingFor==='next'?'halaman berikutnya':waitingFor==='first'?'halaman pertama':'tabel';
+          const message=waitingFor?'Menunggu '+page+' di Coretax. Sisa batas tunggu '+durationLabel(remainingMs/1000)+'.':'';
+          const text=label+' · '+((count+message).trimEnd()||'Membuka sumber di Coretax…');
+          showCaptureStatus(status,text);
+        }})
       : await otherSources.collectSelected({scope:{wp,period:scope.period,sources:sumber,
         assignment:[scope.role,scope.basis,scope.letter,scope.date,scope.officer,scope.nip]},items:entries,checkpoint,enqueue:savePage});
-    state.issues=[...state.issues.filter(issue=>issue.startsWith('SPT · ')),...(other.issues||[])];
-    if(homeDirectory && sumber.includes('bplawan')){
+    state.issues=state.issues.filter(issue=>selected===sumber
+      ? issue.startsWith('SPT · ')
+      : !selected.some(id=>issue.startsWith(sources[id]+' · ')));
+    state.issues.push(...(other.issues||[]));
+    const pending=other.retrySources||[];
+    if(other.reused?.length)message(other.reused.length+' sumber lengkap dari tarikan tersimpan dipakai kembali.');
+    if(other.reusedSections?.length)message(other.reusedSections.length+' bagian registrasi lengkap dari tarikan tersimpan dipakai kembali.');
+    if(other.reusedLedger?.length)message(other.reusedLedger.length+' hasil buku besar dengan bukti masa dan filter yang lengkap dipakai kembali.');
+    if(homeDirectory && selected.includes('bplawan')){
+      recordStage('bplawan');
+      taskProgress.start('Membaca bukti potong dari lawan transaksi');
       status.textContent='Membaca laporan bukti potong yang diterima WP…';
-      const slips=await collectHomeWithholding({ext,homeTab:home,wp,period:scope.period,items:entries,checkpoint,enqueue:savePage,replace:replacePages,onTab:id=>owned.add(id)});
+      await toHome();
+      const slips=await collectHomeWithholding({ext,homeTab:home,wp,period:scope.period,items:entries,checkpoint,stopCheckpoint,reuseTab:true,
+        enqueue:savePage,replace:replacePages,onProgress:({kind,year,stage,pages,rows,remainingMs})=>{
+          const count=pages?pages+' halaman dan '+rows+' baris terbaca. ':'';
+          const timing=remainingMs==null?'…':'. Sisa batas tunggu '+durationLabel(remainingMs/1000)+'.';
+          const text='Bukti potong '+kind+' '+year+' · '+count+stage+timing;
+          showCaptureStatus(status,text);
+        }});
       state.issues.push(...slips.issues);
+      if(slips.retryNeeded)pending.push('bplawan');
+      await toDirectory([home.url,withholdingReportUrl]);
     }
-    state.otherDone=true;state.retryOther=Boolean(homeDirectory && state.issues.length);
+    state.otherDone=true;state.retryOther=pending.length>0;
     otherSources.invalidate();
+    return pending;
   }
-  if(pendingOther && !preferSpt)await readOtherSources();
-  if(!selection.manual&&ext&&(sumber.includes('sptdaftar')||homeDirectory&&sumber.includes('sptisi'))){
+  async function readSubmittedSources(retry){
+    if(selection.manual||!ext||!sumber.includes('sptdaftar')&&!(homeDirectory&&sumber.includes('sptisi')))return;
+    if(retry&&!retry.index&&!retry.versions.size)return;
+    const reread=selection.reread&&!retry;
+    const rematchArchive=archive&&(!retry||retry.index);
+    const reuse=resuming||Boolean(retry);
+    recordStage('sptdaftar');
     await navigator.locks.request('scv2-spt-navigation',{ifAvailable:true},async lock=>{
       if(!lock)throw Error('Pembacaan SPT sedang berjalan di tab lain.');
       await checkpoint();status.textContent='Mencari daftar SPT Dilaporkan untuk WP penugasan…';
@@ -1092,71 +1382,210 @@ async function readJobSources(job,persist,owned){
       if(state.route && state.route!==route || old().some(e=>e.previewBinding&&e.previewBinding.route!==route))
         throw Error('Alamat daftar berbeda dari sumber pada tarikan ini.');
       state.route=route;
-      const stage=(pages,report)=>stagePreview(wp,scope.period,pages,report,old(),{scope,route},entries,append);
+      const stage=(pages,report)=>stagePreview(wp,scope.period,pages,report,old(),{scope,route},entries,append,Boolean(archive));
+      const previousParts=new Map();
+      const archivedPageKey=item=>JSON.stringify([item.detailProof?.docKey,item.proof?.hasilSebelumnya?.berkas,item.proof?.hasilSebelumnya?.halaman]);
       if(entries.some(e=>e.source==='sptdaftar'&&!e.proof?.daftarPratinjau))state.indexDone=true;
       if(state.indexProgress?.pages.length){stage(state.indexProgress.pages,state.indexProgress.report);delete state.indexProgress;}
-      if(!state.indexDone){
+      const refreshIndex=Boolean((resuming&&!retry||retry?.index)&&homeDirectory&&state.indexDone&&completeSubmittedDirectory(old(),wp).size);
+      let freshIndex=false;
+      if(!state.indexDone||refreshIndex||state.retryIndex){
+        if(homeDirectory)state.retryIndex=true;
         const pages=[];
         const limit=homeDirectory?Infinity:state.previewLimit;
         const showIndex=indexProgress(old(),scope,route,limit);
         const onLoading=ms=>showSptLoading(status,ms);
-        const report=await readSubmittedPreview(ext,tab,wp,{limit,checkpoint,
-          workTab:Boolean(homeDirectory),onLoading,onPage:async(data,progress)=>{
-          await checkpoint();pages.push(data);
-          state.indexProgress={pages,report:{...progress,toLast:false,note:'Pembacaan daftar sedang berjalan.'}};
-          await persist();showIndex(progress);status.textContent=progress.pages+' halaman daftar SPT telah dibaca.';
+        const retainedIndex='SPT · Daftar terkini belum dapat dicocokkan seluruhnya. Daftar tersimpan tetap digunakan dan pembetulan baru mungkin belum tercakup.';
+        state.issues=state.issues.filter(issue=>issue!==retainedIndex&&issue!==state.indexRetryNote);
+        delete state.indexRetryNote;
+        if(retry?.index)await reloadCoretaxDocument(ext,tab.id,tab.url,checkpoint);
+        const report=await readSubmittedPreview(ext,tab,wp,{limit,checkpoint,indexLinks:Boolean(homeDirectory),
+          workTab:Boolean(homeDirectory),onLoading,onPage:async(data,progress,stopped)=>{
+          await (stopped?stopCheckpoint():checkpoint());pages.push(data);
+          if(!refreshIndex){
+            state.indexProgress={pages,report:{...progress,toLast:false,note:'Pembacaan daftar sedang berjalan.'}};
+            await persist();
+          }
+          showIndex(progress);showCaptureStatus(status,progress.pages+' halaman daftar SPT telah dibaca.');
         }});
-        if(pages.length){stage(pages,report);delete state.indexProgress;await persist();}
+        const whole=wholePreview(report);
+        const saved=pages.length>0 && (!refreshIndex||whole) && stage(pages,report);
+        freshIndex=whole&&saved;
+        if(pages.length&&!refreshIndex)delete state.indexProgress;
+        if((saved||!refreshIndex&&pages.length)&&!(rematchArchive&&freshIndex&&sumber.includes('sptisi')))await persist();
+        if(!saved&&old().length){
+          state.indexRetryNote=retainedIndex;
+          state.issues.push(retainedIndex);
+        }
         await checkpoint();
+        if(homeDirectory&&report.timedOut){
+          state.indexDone=refreshIndex;
+          if(rematchArchive&&sumber.includes('sptisi'))throw recoveryIndexError();
+          return;
+        }
         // Reconfirm ownership after partial pagination, before accepting the snapshot.
         await sptDirectory(ext,tab.id,wp,{expectedUrl:tab.url,previewIndex:true,workTab:Boolean(homeDirectory),checkpoint,onLoading});
-        state.indexDone=!homeDirectory || wholePreview(report);
+        // The stored list can still identify versions when its refresh is incomplete.
+        state.indexDone=refreshIndex || !homeDirectory || freshIndex;
+        state.retryIndex=Boolean(homeDirectory&&!freshIndex);
       }
       if(!sumber.includes('sptisi'))return;
+      if(rematchArchive){
+        const directory=old();
+        const reused=freshIndex&&recoverSptForResume(archive,scope,job.meta.opsi,directory,entries);
+        if(!reused){state.retryIndex=true;throw recoveryIndexError();}
+        for(const item of entries.filter(item=>item.source==='sptisi'&&item.sptResultId===archive.id)){
+          previousParts.set(archivedPageKey(item),item);entries.splice(entries.indexOf(item),1);
+        }
+        for(const item of directory){
+          if(item.sptObservedParts?.some(note=>note.recoveryResultId===archive.id)){
+            item.sptObservedParts=item.sptObservedParts.filter(note=>note.recoveryResultId!==archive.id);touch(item);
+          }
+        }
+        (directory[0].sptObservedParts||=[]).push(...reused.observed);touch(directory[0]);
+        for(const page of reused.pages)entries.push(previousParts.get(archivedPageKey(page))||page);
+        await persist();
+        message(reused.pages.length+' halaman SPT dari ZIP cocok dengan daftar Coretax. Bagian yang masih kurang akan dibaca.');
+      }
+      recordStage('sptisi');
       const {documents}=planSptDetails({wp,period:periode,types:jenisSpt,items:entries,strictReceipts:true,
         allowLinkedRows:Boolean(homeDirectory)&&state.indexDone});
-      const docs=documents.filter(doc=>chosenDocument(selection,doc));
-      if(!docs.length)return;
-      // The list tab can keep its last page after reload. Select the taxpayer in a fresh work tab for the forms.
-      let detailTab=tab;
-      if(homeDirectory){
-        status.textContent='Membuka daftar SPT di tab kerja baru untuk mengambil formulir…';
-        detailTab=await verifiedHomeDirectory(home,wp,checkpoint,owned);
-        if(new URL(detailTab.url).pathname!==route)
-          throw Object.assign(Error('Alamat daftar SPT berubah sebelum formulir dibuka.'),{code:'SCOPE'});
+      const chosen=documents.filter(doc=>{
+        if(retry?.versions.has(doc.key))return true;
+        return (!retry||retry.index)&&(archive||chosenDocument(selection,doc));
+      });
+      const viewRows=homeDirectory&&state.indexDone?[...completeSubmittedDirectory(old(),wp)].filter(entry=>
+        entry.previewBinding.route===route&&sameScope(entry.previewBinding.scope,scope)).flatMap(entry=>
+        rowsOf(entry.page).map((row,i)=>({row,url:entry.sptViewLinks?.[i],pageNumber:entry.proof.nomorHalamanSumber}))):[];
+      const viewRowsByVersion=groupSptIndexRows(wp,viewRows),rowHashes=new Map();
+      if((freshIndex||retry&&viewRows.length)&&!reread){
+        await Promise.all(chosen.map(async doc=>{
+          const matches=viewRowsByVersion.get(doc.key);
+          if(matches?.length!==1)return;
+          const [{row,url}]=matches;
+          rowHashes.set(doc.key,await sha256(JSON.stringify([submittedRowKey(row),url??''])));
+        }));
       }
-      const parts=new Map(docs.map(d=>[d.key,new Set(selection.reread?[]:d.parts.filter(p=>p.status==='ready').map(p=>p.name))]));
-      const reopenWorkTab=homeDirectory?async({tabId,expectedUrl})=>{
-        await checkpoint(true);
-        if(!owned.has(tabId)||(await ext.tabs.get(tabId)).url!==expectedUrl)
+      const retryOnly=hasPendingSptRetry(job);
+      const savedMainForms=new Set(retryOnly?entries.filter(entry=>entry.source==='sptisi'&&entry.spt==='VAT_VATR'&&
+        entry.detailProof?.part==='induk'&&hasVatSummaryValues(rowsOf(entry.page)))
+        .map(entry=>entry.detailProof.docKey):[]);
+      let completeReused=0,inspectedReused=0;
+      const docs=chosen.filter(doc=>{
+        if(!reuse||reread||state.sptRetry?.[doc.key]?.length)return true;
+        if(matchesCompletedSptVersion(doc,state.completedSpt?.[doc.key])){completeReused++;return false;}
+        if(savedMainForms.has(doc.key)&&matchesInspectedSptVersion(doc,state.inspectedSpt?.[doc.key],rowHashes.get(doc.key))){
+          inspectedReused++;return false;
+        }
+        return true;
+      });
+      state.sptDeferred=[];
+      if(completeReused)message(completeReused+' versi SPT memakai hasil lengkap dari tarikan tersimpan.');
+      if(inspectedReused)message(inspectedReused+' versi SPT memakai lampiran lengkap dan cuplikan induk dari tarikan tersimpan.');
+      if(!docs.length)return;
+      const reuseVatSummary=doc=>Boolean(retry&&savedMainForms.has(doc.key)&&
+        doc.parts.find(part=>part.name==='induk')?.status!=='ready'&&!state.sptRetry?.[doc.key]?.includes('induk'));
+      const parts=new Map(docs.map(doc=>[doc.key,new Set(reread?[]:doc.parts.filter(part=>
+        part.status==='ready'||part.name==='induk'&&reuseVatSummary(doc)
+      ).filter(part=>!state.sptRetry?.[doc.key]?.includes(part.name)).map(part=>part.name))]));
+      const reopenWorkTab=homeDirectory?async({tabId,expectedUrl},check)=>{
+        if(tabId!==home.id)
           throw Object.assign(Error('Tab kerja SPT berubah sebelum daftar dapat dibuka kembali.'),{code:'SCOPE'});
-        await ext.tabs.remove(tabId);owned.delete(tabId);
         status.textContent='Membuka kembali daftar SPT untuk melanjutkan versi berikutnya…';
-        return verifiedHomeDirectory(home,wp,checkpoint,owned);
+        return toDirectory([expectedUrl],check);
       }:undefined;
-      const result=await collectVersions({tab:detailTab,wp,bounds:periode,docs,parts,limit:homeDirectory&&!selection.customPartLimit?Infinity:selection.limit,indexLimit:homeDirectory?Infinity:selection.indexLimit,checkpoint,status,allowLinkedReturn:Boolean(homeDirectory),showProgress:true,
-        reopenWorkTab,createSink:doc=>{
-          const sink=sptPageSink(doc,wp,scope.period,status,{items:entries,append,assignment:scope});
-          return {...sink,onPage:async data=>{await checkpoint();sink.onPage(data);await persist();}};
+      const retries=homeDirectory?(state.sptRetry??={}):null;
+      const result=await collectVersions({tab,wp,bounds:periode,docs,parts,limit:homeDirectory&&!selection.customPartLimit?Infinity:selection.limit,indexLimit:homeDirectory?Infinity:selection.indexLimit,checkpoint,stopCheckpoint:homeDirectory?stopCheckpoint:undefined,status,allowLinkedReturn:Boolean(homeDirectory),sameTab:true,viewRowsByVersion,showProgress:true,
+        onDeferred:note=>state.sptDeferred.push(note),
+        reopenWorkTab,onComplete:reread?undefined:async(doc,proof)=>{
+          (state.completedSpt ||= {})[doc.key]=proof;
+          await persist();
+        },createSink:doc=>{
+          const sink=sptPageSink(doc,wp,scope.period,status,{items:entries,append,assignment:scope,
+            reusePrefix:reuse&&!reread,reuseVatSummary:reuseVatSummary(doc),touch});
+          const retry=new Set(retries?.[doc.key]||[]);
+          function saveRetry(){
+            if(!retries)return;
+            if(retry.size)retries[doc.key]=[...retry];
+            else delete retries[doc.key];
+          }
+          return {...sink,onSections(sections,identity){
+            // An empty part marks a form that still needs to be opened and verified.
+            if(identity)retry.delete('');
+            sink.onSections(sections,identity);
+          },onIssue(section,error){
+            if(section.part&&['SPT_PART_TIMEOUT','SPT_PAGE_TIMEOUT','SPT_PAGE_UNAVAILABLE'].includes(error.code)){
+              retry.add(section.part);
+              saveRetry();
+            }
+            sink.onIssue(section,error);
+          },finish(error){
+            const output=sink.finish(error);
+            if(['SPT_LOAD_TIMEOUT','SPT_UNVERIFIED','SPT_ACTION_UNAVAILABLE'].includes(error?.code))retry.add('');
+            for(const part of output.covered)retry.delete(part);
+            saveRetry();
+            const rowHash=rowHashes.get(doc.key);
+            if(rowHash&&output.inspection&&!retry.size)(state.inspectedSpt??={})[doc.key]={...output.inspection,rowHash};
+            else if(state.inspectedSpt)delete state.inspectedSpt[doc.key];
+            return output;
+          },onPage:async data=>{
+            await checkpoint();
+            const label=doc.period+' · pembetulan '+doc.revision+' · ';
+            status.textContent=label+data.label+' · menyimpan halaman '+data.page+'…';
+            const saved=sink.onPage(data);
+            if(saved.needsPersist)await persist();
+            const range=data.range;
+            const visible=range?' · baris '+range.first+(range.first===range.last?'':'–'+range.last)+' dari '+range.total:'';
+            showCaptureStatus(status,label+saved.text+visible);
+          }};
         }});
       if(result.problem?.code==='IDENTITY' && homeDirectory)await checkpoint(true);
       if(result.problem&&['IDENTITY','STOP','SCOPE','HOME_ACCOUNT'].includes(result.problem.code))throw result.problem;
       await checkpoint();
     }).catch(error=>{
       if(!homeDirectory||error.code||state.indexProgress?.pages?.length)throw error;
-      state.issues.push('SPT · '+sptErrorText(error));
+      if(rematchArchive&&state.retryIndex)throw recoveryIndexError();
+      const note='SPT · '+sptErrorText(error);
+      if(state.retryIndex)state.indexRetryNote=note;
+      state.issues.push(note);
     });
   }
-  if(pendingOther && preferSpt)await readOtherSources();
-  await checkpoint(true);
+  try{
+    let other=[];
+    if(pendingOther && !preferSpt)other=await readOtherSources();
+    try{await readSubmittedSources();}
+    catch(error){if(error.code!=='RECOVERY_INDEX')throw error;}
+    if(pendingOther && preferSpt)other=await readOtherSources();
+    if(homeDirectory&&hasPendingCaptureRetry(job)){
+      const versions=new Set(Object.keys(state.sptRetry||{}));
+      for(const note of state.sptDeferred||[])for(const version of note.versiSpt||[])
+        versions.add(JSON.stringify([wp,version.jenis,version.masa,version.pembetulan]));
+      await checkpoint();
+      recordStage('ulangSumber');
+      message('Mencoba ulang sekali sumber yang belum selesai.');
+      await persist();
+      if(other.length)await readOtherSources(other,true);
+      await readSubmittedSources({index:state.retryIndex===true,versions});
+    }
+    if(homeDirectory){recordStage('kembali');await toHome();}
+    else await checkpoint(true);
+  }catch(error){
+    if(error.code==='STOP'&&homeDirectory){
+      recordStage('kembali');
+      try{await toHome(stopCheckpoint);}
+      catch{error.resumeHomeNeeded=true;}
+    }
+    throw error;
+  }
   for(const id of sumber){
     if(supportedSources.includes(id)||entries.some(e=>e.source===id))continue;
     state.issues.push(sources[id]+' belum tersedia dalam hasil pembacaan untuk WP dan periode ini.');
   }
   job.liveChecks=[...new Set(state.issues)].map(pesan=>({tingkat:'SEDANG',kode:'SUMBER-TARIKAN',pesan}));
   if(state.fromHome&&!state.homeAccountFingerprint)job.liveChecks.push({tingkat:'INFO',kode:'AKUN',pesan:'Nama penarik diisi pada penugasan. Identitas akun pada beranda belum dapat dibaca.'});
+  return homeDirectory?home:null;
 }
-async function run(resume,{queueOnly=false,savedOnly=false}={}) {
+async function run(resume,{queueOnly=false,savedOnly=false,direct=false}={}) {
   if (busy || paging || autoSpt || batch.active || otherSources.active) return;
   await navigator.locks.request('scv2-capture-job',{ifAvailable:true},async lock => {
     if (!lock) throw new Error('Tarikan sedang berjalan pada tab penarik lainnya.');
@@ -1166,7 +1595,7 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
     try {
       renderQueue();
       await refresh();
-      let job,plan,persisted=Boolean(resume);
+      let job,plan;
       if (resume) {
         job=stored.find(r=>r.kind==='job' && r.id===resume.id && r.runId===resume.runId);
         plan=job && pendingPlans(job).find(p=>p.wp===resume.wp);
@@ -1174,30 +1603,49 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
       } else {
         const prepared=prepare({allowEmpty:!queueOnly}),scope=previewScope(),selection=structuredClone(captureSelection());
         if(!checked('sources').length)throw Error('Pilih sedikitnya satu sumber data.');
+        if(direct&&prepared.inPeriod.some(entry=>entry.source!=='tabelumum'))
+          throw Error('Ada sumber pilihan di antrean manual. Pilih Kemas isi antrean untuk menyimpan cuplikannya atau Tarik lewat halaman Coretax untuk meneruskan pembacaan.');
         const previewLimit=Number(val('preview-index-limit'));
-        if(!queueOnly&&[selection.limit,selection.indexLimit,previewLimit].some(n=>!Number.isInteger(n)||n<1||n>100))
-          throw Error('Pilih batas 1–100 halaman untuk daftar dan bagian SPT.');
+        if(!queueOnly){
+          validateSptPartLimit(selection.limit);
+          if([selection.indexLimit,previewLimit].some(n=>!Number.isInteger(n)||n<1||n>100))
+            throw Error('Pilih batas 1–100 halaman untuk daftar SPT.');
+        }
         plan={wp:scope.wp,entries:structuredClone(prepared.inPeriod)};
         if(stored.some(r=>r.kind==='job' && pendingPlans(r).some(p=>p.wp===plan.wp))) throw Error('Ada tarikan tersimpan untuk NPWP ini. Pilih Lanjutkan pada tarikan tersebut.');
         const id=crypto.randomUUID();
         job={id,runId:id,kind:'job',plan,meta:{...prepared.meta,periode:scope.period,opsi:{...prepared.meta.opsi,
           periode:{from:{y:Number(val('year-start')),m:Number(val('month-start'))},to:{y:Number(val('year-end')),m:Number(val('month-end'))}}}},
-          acquisition:{scope,selection,previewLimit,issues:[],complete:queueOnly}};
+          acquisition:{scope,selection,previewLimit,issues:[],complete:queueOnly,...(direct?{direct:true}:{})}};
       }
+      const checkpoint=vault.jobCheckpoint(job,{saved:Boolean(resume),details:{jumlahWP:1,penarik:job.meta.penarik.nama,
+        dasar:job.meta.penugasan.nomor,npwp:plan.wp}});
       const persist=async()=>{
         if(!plan.entries.length&&!job.acquisition?.indexProgress?.pages.length)return;
-        await vault.save([{id:job.id,value:job}],persisted?null:'Mulai tarik',{jumlahWP:1,penarik:job.meta.penarik.nama,dasar:job.meta.penugasan.nomor,npwp:plan.wp});
-        persisted=true;
+        await checkpoint.persist();
       };
       let packagingSession=null;
+      let acquisitionHome=null;
       if(job.acquisition){
         checkJobAssignment(job);
-        try{if(!job.acquisition.complete&&!savedOnly)await acquireJob(job,persist);}
-        catch(error){
-          await persist();
-          if(error.code==='STOP'){$('status').textContent=persisted?'Pembacaan dihentikan. Kemajuan tersimpan dan dapat dilanjutkan.':'Pembacaan dihentikan sebelum ada sumber yang tersimpan.';return;}
-          $('status').textContent=sptErrorText(error);
-          throw error;
+        if(!savedOnly&&(!job.acquisition.complete||hasPendingCaptureRetry(job))){
+          const timing=startTiming();
+          timing.record.status='Belum tercatat selesai';
+          (job.acquisition.pembacaanCoretax ||= []).push(timing.record);
+          try{
+            acquisitionHome=await acquireJob(job,{persist,touch:checkpoint.touch,recordStage:timing.stage},Boolean(resume));
+            timing.finish().status=hasPendingCaptureRetry(job)?'Sebagian':'Selesai';
+          }catch(error){
+            timing.finish().status=error.code==='STOP'?'Dihentikan':'Gagal';
+            await persist();
+            if(error.code==='STOP'){
+              $('status').textContent=checkpoint.saved?'Pembacaan dihentikan. Kemajuan tersimpan dan dapat dilanjutkan.':'Pembacaan dihentikan sebelum ada sumber yang tersimpan.';
+              if(error.resumeHomeNeeded&&checkpoint.saved)$('status').textContent+=' Buka kembali beranda Coretax dengan akun penugasan.';
+              return;
+            }
+            $('status').textContent=sptErrorText(error);
+            throw error;
+          }
         }
         const selected=plan.entries.filter(e=>job.meta.opsi.sumber.includes(e.source));
         if(!selected.length){
@@ -1206,20 +1654,29 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
             (job.acquisition.issues.join(' ')||'Sumber pilihan belum menghasilkan data yang dapat diverifikasi di Coretax.'):
             'Tambahkan tabel atau berkas yang sesuai dengan WP, periode, dan sumber terpilih.');
         }
-        if(!selected.some(e=>selectSptListRows(e,job.meta.opsi.jenisSpt)))throw Error('Tidak ada baris untuk jenis SPT terpilih.');
-        if(!savedOnly){job.acquisition.complete=true;await persist();}
+        if(!selected.some(e=>e.directKey||selectSptListRows(e,job.meta.opsi.jenisSpt)))throw Error('Tidak ada baris untuk jenis SPT terpilih.');
+        if(!savedOnly){job.acquisition.complete=!hasPendingCaptureRetry(job);await persist();}
         if(!savedOnly && job.acquisition.fromHome && job.acquisition.homeAccountFingerprint){
-          const home=await findHomeTab();
+          const home=acquisitionHome||await findHomeTab();
           if(!home)throw Error('Buka beranda Coretax dengan akun penugasan untuk melanjutkan tarikan.');
           packagingSession=await watchHomeAccount({ext,homeTabId:home.id,expectedFingerprint:job.acquisition.homeAccountFingerprint});
         }
       }
+      const retryPending=!savedOnly&&hasPendingCaptureRetry(job);
+      const penyiapanHasil=startTiming();
       jobButtons();
       const seen = new Set(), ledgerCopies=new Map(), ledgerNotes=new Map(), grouped = new Map(), sections=new Map(), checks=[...(job.liveChecks||[])],indexReports=new Set();
+      const directRegistration=new Map();
+      for(const note of new Set(job.acquisition?.sptDeferred||[])){
+        const deferred=typeof note==='string'?{pesan:note}:note;
+        checks.push({tingkat:'SEDANG',kode:'ANTREAN-SPT',...deferred});
+      }
       if(savedOnly){
         checks.push({tingkat:'TINGGI',kode:'TARIKAN-SEBAGIAN',pesan:'Tarikan belum selesai. Paket ini hanya berisi data yang sudah terbaca dan diperiksa. Lanjutkan dari tarikan tersimpan untuk mengambil sumber yang masih kurang.'});
         for(const pesan of new Set(job.acquisition.issues||[]))checks.push({tingkat:'SEDANG',kode:'SUMBER-TARIKAN',pesan});
       }
+      if(retryPending)checks.push({tingkat:'TINGGI',kode:'TARIKAN-SEBAGIAN',
+        pesan:'Sebagian sumber masih perlu dilengkapi. Pilih Lanjutkan NPWP pada tarikan tersimpan.'});
       const selectedEntries=plan.entries.filter(queued=>!job.meta.opsi.sumber || job.meta.opsi.sumber.includes(queued.source));
       taskProgress.start('Menyiapkan paket');
       taskProgress.update(0,selectedEntries.length,'bagian antrean');
@@ -1235,6 +1692,16 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
         if(stop) break;
         checkJobAssignment(job);
         if(queued.wp!==plan.wp) throw Error('Antrean tersimpan memuat sumber untuk WP yang berbeda.');
+        if(queued.directKey){
+          if(queued.directRequest.section){
+            if(!directRegistration.has(queued.source))directRegistration.set(queued.source,[]);
+            directRegistration.get(queued.source).push(queued);
+            continue;
+          }
+          const entry=formatDirectEntry(queued,job.meta.opsi.jenisSpt);
+          if(entry)grouped.set(entry.path,entry);
+          continue;
+        }
         if(queued.source==='bb' || queued.source==='bbtotal'){
           checkIdentity(rowsOf(queued.page),plan.wp);checkLedgerScope(queued,queued.page);
         }
@@ -1245,7 +1712,7 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
           indexReports.add(indexReport.id);
         }
         for(const note of queued.sptAutoChecks || [])if(job.meta.opsi.jenisSpt?.includes(note.type))
-          checks.push({tingkat:'SEDANG',kode:'SPT-TAMPILAN',pesan:note.pesan});
+          checks.push({tingkat:'SEDANG',kode:'SPT-TAMPILAN',pesan:note.pesan,...(note.konteksSpt?{konteksSpt:note.konteksSpt}:{})});
         if(!source) continue;
         if(source.proof?.dariBeranda)verifyHomeRowOwners(rowsOf(source.page),{source:source.source,wp:plan.wp});
         else checkIdentity(rowsOf(source.page),plan.wp);
@@ -1299,37 +1766,53 @@ async function run(resume,{queueOnly=false,savedOnly=false}={}) {
       taskProgress.update(selectedEntries.length,selectedEntries.length,'bagian antrean');
       $('status').textContent='Menyimpan hasil tarikan…';
       checks.push(...ledgerNotes.values());
+      for(const parts of directRegistration.values()){
+        const entry=mergeDirectRegistration(parts,job.meta.opsi.jenisSpt);
+        if(entry)grouped.set(entry.path,entry);
+      }
       finishSptSources(sections,grouped,checks,job.meta.opsi.lewatiDuplikat);
-      checks.push(...remainingSptChecks(plan.entries,plan.wp,job.meta.opsi));
+      if(!job.acquisition?.direct)checks.push(...remainingSptChecks(plan.entries,plan.wp,job.meta.opsi));
       if(plan.entries.some(e=>e.sptLegacyNotes))checks.push({tingkat:'INFO',kode:'SPT-CATATAN-LAMA',
         pesan:'Hasil sebelumnya memuat catatan pengambilan SPT tanpa identitas bagian terstruktur. Periksa catatan pada hasil semula.'});
       if(!grouped.size)throw Error('Antrean ini tidak memuat baris untuk jenis SPT yang dipilih. Ambil kembali daftar dengan pilihan jenis yang sesuai.');
-      const entries=[...grouped.values()], name=taxpayerName(plan.entries);
+      const entries=[...grouped.values()], name=job.acquisition?.direct?
+        (plan.entries.find(entry=>entry.directKey&&entry.name)?.name||''):taxpayerName(plan.entries);
       for(const entry of entries){
         finishOpenTable(entry);
-        await finishHomeTable(entry);
+        if(entry.cap.sumber!=='bbtotal')await finishHomeTable(entry);
       }
-      const meta={...metaForSelection(job.meta,plan.entries),wp:{npwp:plan.wp,...(name?{nama:name}:{})},dibuat:new Date().toISOString(),cek:checks};
+      for(const entry of entries.filter(entry=>entry.cap.sumber==='bbtotal'))
+        await finishHomeTable(entry,grouped.get(entry.cap.konteks.totalOf));
       const remaining=pendingPlans(job).filter(p=>p!==plan);
       const pendingUpdate=remaining.length ? {id:job.id,value:{...job,plans:remaining,cursor:0}} : {id:job.id,remove:true};
       await packagingSession?.checkpoint(true);
-      const writes=[{id:crypto.randomUUID(),value:{kind:'result',meta,entries}}];
-      if(!savedOnly)writes.push(pendingUpdate);
-      await vault.save(writes,savedOnly?'Simpan hasil sementara':'Tarikan WP',{npwp:plan.wp,berkas:entries.length,dasar:meta.penugasan.nomor,penarik:meta.penarik.nama});
+      const timing=job.acquisition?.pembacaanCoretax;
+      const eksekusi=job.acquisition?.fromHome&&timing?.length?
+        {pembacaanCoretax:timing,penyiapanHasil:penyiapanHasil.finish()}:null;
+      const chosenMeta=metaForSelection(job.meta,plan.entries),unavailable=job.acquisition?.unavailableSources??[];
+      const meta={...chosenMeta,wp:{npwp:plan.wp,...(name?{nama:name}:{})},
+        dibuat:new Date().toISOString(),cek:checks,...(eksekusi?{eksekusi}:{}),
+        ...(unavailable.length?{gagal:[...(chosenMeta.gagal??[]),...unavailable]}:{})};
+      const writes=[{id:crypto.randomUUID(),value:{kind:'result',meta,entries,...(retryPending?{retryOf:job.id}:{})}}];
+      if(!savedOnly&&!retryPending)writes.push(pendingUpdate);
+      const audit=savedOnly?'Simpan hasil sementara':retryPending?'Tarikan WP sebagian':'Tarikan WP';
+      await vault.save(writes,audit,{npwp:plan.wp,berkas:entries.length,dasar:meta.penugasan.nomor,penarik:meta.penarik.nama});
       if(savedOnly){
         $('status').textContent=entries.length+' berkas sementara disimpan. Tarikan tersimpan bisa dilanjutkan.';
         message($('status').textContent);
         return;
       }
-      const completed=new Set(plan.entries.filter(e=>selectSptListRows(e,job.meta.opsi.jenisSpt||forms.map(([code])=>code))).map(e=>e.id));
+      const completed=new Set(plan.entries.filter(e=>e.directKey||selectSptListRows(e,job.meta.opsi.jenisSpt||forms.map(([code])=>code))).map(e=>e.id));
       for(let index=queue.length-1;index>=0;index--) {
         if(completed.has(queue[index].id)) queue.splice(index,1);
       }
       $('preview-box').replaceChildren();
       sptSelection=null;
-      const missing=(job.meta.opsi.sumber||[]).filter(id=>!entries.some(e=>e.cap.sumber===id));
-      $('status').textContent='Tarikan selesai untuk NPWP '+plan.wp+' · '+entries.length+' berkas tersimpan.'+
-        (missing.length?' Sumber yang belum menghasilkan berkas: '+missing.map(id=>sources[id]).join(', ')+'.':'');
+      const {missing}=captureSourceFiles(job.meta.opsi,entries);
+      $('status').textContent=(retryPending||unavailable.length?'Hasil sebagian tersimpan untuk NPWP ':'Tarikan selesai untuk NPWP ')+plan.wp+' · '+entries.length+' berkas tersimpan.'+
+        (retryPending?' Pilih Lanjutkan NPWP untuk melengkapi sumber yang masih tertunda.':'')+
+        (unavailable.length?' '+unavailable.length+' laporan belum dapat diperiksa. Lihat catatan hasil.':'')+
+        (missing.length?' Sumber yang belum menghasilkan berkas: '+missing.join(', ')+'.':'');
       for(const issue of job.liveChecks||[])if(issue.tingkat!=='INFO')message(issue.pesan,true);
       message($('status').textContent);
     } finally { taskProgress.hide(); busy = false; renderQueue(); await refresh(); }
@@ -1370,10 +1853,23 @@ async function openAnalysis(rec) {
   } catch (e) { await putHandoff(id,null); throw e; }
 }
 const resultColumns=['NPWP','Nama WP','Periode','Waktu simpan','Berkas data','Baris tersimpan','Catatan pemeriksaan','Tindakan'];
+function captureSourceFiles(options,entries){
+  const requested=new Set(Array.isArray(options?.sumber)?options.sumber.filter(id=>typeof id==='string'&&id):[]);
+  const present=new Set(entries.map(entry=>entry.cap?.sumber));
+  const missing=[...requested].filter(id=>!present.has(id)).map(id=>Object.hasOwn(sources,id)?sources[id]:id);
+  return {requested:requested.size,missing};
+}
 function resultRow(body,rec,remove) {
   const controls=document.createElement('div');controls.className='result-actions';
-  controls.append(button('Unduh paket',()=>chooseExport(rec)),button('Buka di Analisis',()=>openAnalysis(rec)));
+  const open=button('Buka di Analisis',()=>openAnalysis(rec));open.classList.add('primary');
+  controls.append(open,button('Unduh paket',()=>chooseExport(rec)));
   if(remove)controls.append(remove);
+  const actions=document.createElement('div');
+  if(rec.retryOf){
+    const status=document.createElement('p');status.className='result-status';status.textContent='Hasil sebagian';
+    actions.append(status);
+  }
+  actions.append(controls);
   let notes=Array.isArray(rec.meta.cek)?'Tidak ada catatan':'Belum tercatat';
   if(rec.meta.cek?.length){
     notes=disclosure(rec.meta.cek.length+' catatan');
@@ -1383,9 +1879,21 @@ function resultRow(body,rec,remove) {
     }
     notes.append(list);
   }
+  const coverage=captureSourceFiles(rec.meta.opsi,rec.entries);
+  if(coverage.missing.length){
+    const panel=disclosure(coverage.missing.length+' dari '+coverage.requested+' sumber tanpa berkas');
+    const list=document.createElement('ul');
+    for(const label of coverage.missing){
+      const item=document.createElement('li');item.textContent=label;list.append(item);
+    }
+    panel.append(list);
+    const cell=document.createElement('div');cell.append(panel);
+    if(rec.meta.cek?.length)cell.append(notes);
+    notes=cell;
+  }
   const count=rec.entries.every(e=>Number.isSafeInteger(e.cap?.baris) && e.cap.baris>=0)
     ? rec.entries.reduce((sum,e)=>sum+e.cap.baris,0) : null;
-  captureRow(body,[rec.meta.wp.npwp,rec.meta.wp.nama || null,rec.meta.periode,formatDate(rec.when),rec.entries.length,count,notes,controls]);
+  captureRow(body,[rec.meta.wp.npwp,rec.meta.wp.nama || null,rec.meta.periode,formatDate(rec.when),rec.entries.length,count,notes,actions]);
 }
 function restoreAssignment(record){
   if(busy||paging||autoSpt||batch.active||otherSources.active)throw Error('Tunggu pembacaan yang sedang berjalan.');
@@ -1405,19 +1913,70 @@ function restoreAssignment(record){
   idsChanged();sourceChanged();
   $('status').textContent='Penugasan dan pilihan tarikan tersimpan sudah dimuat. Periksa kembali dan centang pernyataan kerahasiaan sebelum melanjutkan.';
 }
+let recoveryCandidate;
+async function inspectRecoveryZip(){
+  const file=$('recovery-package').files[0],status=$('recovery-status'),save=$('recovery-save');
+  recoveryCandidate=null;save.disabled=true;
+  if(!file){status.textContent='';return;}
+  status.textContent='Memeriksa ZIP dan penugasannya…';
+  try{
+    const candidate=await readZipRecovery(file,readCaptureId(val('ids')));
+    const {job}=candidate,{scope}=job.acquisition,opts=job.meta.opsi;
+    if(file!==$('recovery-package').files[0])return;
+    const allowed=(id,value)=>[...$(id).options].some(option=>option.value===String(value));
+    if(!allowed('role',scope.role)||!allowed('basis',scope.basis)||
+       !allowed('year-start',opts.periode.from.y)||!allowed('year-end',opts.periode.to.y))
+      throw Error('Peran, dasar penugasan, atau tahun di ZIP tidak tersedia pada formulir ini.');
+    recoveryCandidate={...candidate,file};save.disabled=false;
+    status.textContent='NPWP '+scope.wp+' · '+scope.period+' · '+opts.sumber.length+' sumber · '+opts.jenisSpt.length+
+      ' jenis SPT. Simpan antrean untuk melanjutkan setelah login di Coretax.';
+  }catch(error){
+    if(file===$('recovery-package').files[0])status.textContent=error.message;
+  }
+}
+async function saveRecoveryZip(){
+  const candidate=recoveryCandidate,status=$('recovery-status'),picker=$('recovery-package'),save=$('recovery-save');
+  if(!candidate||picker.files[0]!==candidate.file)return;
+  picker.disabled=save.disabled=true;
+  try{
+    await navigator.locks.request('scv2-capture-job',{ifAvailable:true},async lock=>{
+      if(!lock||busy||paging||autoSpt||batch.active||otherSources.active)
+        throw Error('Tunggu pembacaan yang sedang berjalan sebelum menyimpan antrean pemulihan.');
+      const {job,archive}=candidate,{wp}=job.plan,current=readCaptureId(val('ids'));
+      if(current&&current!==wp)throw Error('NPWP dalam ZIP berbeda dari NPWP di formulir.');
+      const records=await vault.items();
+      if(records.some(record=>record.kind==='job'&&pendingPlans(record).some(plan=>plan.wp===wp)))
+        throw Error('Sudah ada antrean tersimpan untuk NPWP ini. Periksa antrean tersebut.');
+      await vault.jobCheckpoint(job,{archive,event:'Pulihkan antrean dari ZIP',
+        details:{npwp:wp,periode:job.meta.periode,sumber:job.meta.opsi.sumber.length,jenisSpt:job.meta.opsi.jenisSpt.length}}).persist();
+      recoveryCandidate=null;picker.value='';
+      status.textContent='Antrean pemulihan tersimpan. Gunakan Muat penugasan tersimpan untuk memeriksa pilihan sebelum melanjutkan.';
+      await refresh();
+    });
+  }catch(error){
+    status.textContent=error.message;
+  }finally{
+    picker.disabled=false;save.disabled=!recoveryCandidate;
+  }
+}
 async function refresh() {
   stored = await vault.items();
   renderPreviewRecovery();
   const pending=$('pending-jobs');
+  const savedPartialJobs=new Set(stored.filter(r=>r.kind==='result'&&r.retryOf).map(r=>r.retryOf));
   pending.replaceChildren();
   for(const record of stored.filter(r=>r.kind==='job')) {
     for(const plan of pendingPlans(record)) {
       const reference={id:record.id,runId:record.runId,wp:plan.wp};
-      line(pending,'Tarikan tersimpan · NPWP '+plan.wp+' · '+plan.entries.length+' sumber',[
+      const scope=record.acquisition?.zipRecovery
+        ? 'Pemulihan ZIP · '+record.meta.periode+' · '+record.meta.opsi.sumber.length+' sumber · '+record.meta.opsi.jenisSpt.length+' jenis SPT'
+        : plan.entries.length+' sumber';
+      line(pending,'Tarikan tersimpan · NPWP '+plan.wp+' · '+scope,[
         ...(record.acquisition?[button('Muat penugasan tersimpan',()=>restoreAssignment(record))]:[]),
-        ...(record.acquisition&&!record.acquisition.complete&&plan.entries.length
+        ...(record.acquisition&&(!record.acquisition.complete||hasPendingCaptureRetry(record))&&plan.entries.length
           ?[button('Simpan hasil sementara',()=>run(reference,{savedOnly:true}))]:[]),
-        button('Lanjutkan NPWP '+plan.wp,()=>run(reference))
+        button('Lanjutkan NPWP '+plan.wp,()=>run(reference)),
+        ...(hasPendingCaptureRetry(record)&&savedPartialJobs.has(record.id)?[button('Akhiri antrean',()=>endRetry(reference))]:[])
       ]);
     }
   }
@@ -1447,6 +2006,18 @@ async function refresh() {
     }
   }
   jobButtons();
+}
+async function endRetry(reference){
+  await navigator.locks.request('scv2-capture-job',{ifAvailable:true},async lock=>{
+    if(!lock)throw Error('Tarikan sedang berjalan di tab penarik lainnya.');
+    const records=await vault.items(),job=records.find(r=>r.kind==='job'&&r.id===reference.id&&r.runId===reference.runId);
+    if(job?.plan?.wp!==reference.wp||!hasPendingCaptureRetry(job)||!records.some(r=>r.kind==='result'&&r.retryOf===job.id))
+      throw Error('Antrean atau hasil sebagian sudah berubah. Periksa hasil tersimpan.');
+    if(!confirm('Akhiri antrean NPWP '+reference.wp+'? Paket hasil sebagian tetap tersedia untuk diunduh.'))return;
+    await vault.save([{id:job.id,remove:true}],'Akhiri antrean sebagian',{npwp:reference.wp});
+    $('status').textContent='Antrean diakhiri. Paket hasil sebagian tetap tersimpan.';
+    await refresh();
+  });
 }
 async function secureState(unlocked=false) {
   const config = await vault.settings();
@@ -1498,6 +2069,8 @@ function init() {
   }
   $('consent').addEventListener('change',()=>{if(!$('consent').checked)$('preview-save').checked=false;});
   action('ids',idsChanged,'input');
+  action('recovery-package',inspectRecoveryZip,'change');
+  action('recovery-save',saveRecoveryZip);
   action('id-file',async () => {
     const [file]=$('id-file').files; $('id-file').value='';
     if(!file) return;
@@ -1540,9 +2113,15 @@ function init() {
       if(!$('consent').checked || !val('officer') || busy || autoSpt || paging || batch.active)throw Error('Periksa penugasan dan tunggu pembacaan yang sedang berjalan.');
       return {wp:captureOwner(),period:period(),sources:checked('sources'),assignment:['role','basis','letter','date','officer','nip'].map(val)};
     },render:()=>{renderQueue();showPreview();}});
-  action('preview',previewSelectedSources); action('start',() => run()); action('pack-queue',()=>run(null,{queueOnly:true}));
-  action('pause',() => {paused=!paused; jobButtons(); $('status').textContent=paused ? 'Tarikan dijeda setelah sumber yang sedang dibaca.' : 'Tarikan dilanjutkan.';});
-  action('stop',() => {stop=true; paused=false;}); action('problems',renderLog,'change');
+  action('preview',previewSelectedSources); action('start',() => run()); action('start-direct',()=>run(null,{direct:true}));
+  action('pack-queue',()=>run(null,{queueOnly:true}));
+  action('pause',() => {
+    paused=!paused;
+    taskProgress.setPaused(paused);
+    jobButtons();
+    $('status').textContent=paused?'Tarikan dijeda pada batas langkah. Coretax dapat menyelesaikan permintaan yang sudah dikirim.':'Tarikan dilanjutkan.';
+  });
+  action('stop',() => {stop=true;paused=false;taskProgress.setPaused(false);}); action('problems',renderLog,'change');
   action('encrypt',async () => {
     if (busy) throw new Error('Tunggu tarikan selesai.');
     const pass=$('new-pass').value;

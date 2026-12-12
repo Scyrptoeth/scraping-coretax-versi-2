@@ -3,10 +3,31 @@ import test from 'node:test';
 import {collectSptQueue,sptDirectory} from '../extension/app-spt-directory.js';
 import {sptNavigation} from '../extension/app-spt-navigation.js';
 import {planSptDetails} from '../extension/app-spt-plan.js';
+import {captureProgress} from '../extension/app-task-progress.js';
+
+test('an explicit pause does not inflate the estimated time remaining in a capture stage',t=>{
+  let clock=0;
+  t.mock.method(performance,'now',()=>clock);
+  const estimate={},progress=captureProgress({panel:{},bar:{setAttribute(){},removeAttribute(){}},label:{},estimate});
+  progress.start('Membaca daftar');
+  clock=2000;
+  progress.update(1,4,'halaman');
+  assert.match(estimate.textContent,/6 detik/);
+  progress.setPaused(true);
+  clock=62000;
+  progress.setPaused(false);
+  clock=64000;
+  progress.update(2,4,'halaman');
+  assert.match(estimate.textContent,/sisa tahap ini 4 detik$/);
+  progress.start('Membaca formulir');
+  clock=65000;
+  progress.update(1,2,'versi');
+  assert.match(estimate.textContent,/sisa tahap ini 1 detik$/);
+});
 
 function fixture(failOn,failureCode='IDENTITY'){
-  const opened=[],finished=[];
-  const candidates=['ready','retry','pending'].map(status=>({doc:{parts:[{status}]},navigation:{
+  const opened=[],finished=[],deferred=[];
+  const candidates=['ready','retry','pending'].map(status=>({doc:{key:status,parts:[{status}]},navigation:{
     open:async()=>{opened.push(status);return {tabId:1};},
     collect:async(view,sink)=>{
       sink.onPage({});
@@ -15,6 +36,7 @@ function fixture(failOn,failureCode='IDENTITY'){
   }}));
   const options={candidates,indexLimit:10,limit:10,onOpen(){},checkpoint(){},
     directory:{tabId:1,find:async group=>group[0],restore:async()=>{}},
+    onDeferred(docs,error){deferred.push([docs.map(doc=>doc.key),error.code||null]);},
     createSink(candidate){
       let pages=0;
       return {onPage(){pages++;},finish(error){
@@ -22,20 +44,72 @@ function fixture(failOn,failureCode='IDENTITY'){
         return {pages,issues:error?[error.message]:[]};
       }};
     }};
-  return {options,opened,finished};
+  return {options,opened,finished,deferred};
 }
 
 test('retry and incomplete versions are visited before a selected version already verified complete',async()=>{
   const {options,opened}=fixture();
+  const stages=[];
+  options.onSearch=()=>stages.push('find');
+  options.onOpen=()=>stages.push('open');
+  options.onRestore=()=>stages.push('restore');
+  options.onSettled=done=>stages.push(done);
   assert.deepEqual(await collectSptQueue(options),{attempted:3,withPages:3,pages:3,problem:null});
   assert.deepEqual(opened,['retry','pending','ready']);
+  assert.deepEqual(stages,['find','open','restore',1,'find','open','restore',2,'find','open','restore',3]);
 });
 
-test('owner change retains checked pages and reports every remaining selection without opening it',async()=>{
-  const {options,opened,finished}=fixture('retry'),result=await collectSptQueue(options);
-  assert.equal(result.attempted,1);assert.equal(result.pages,1);assert.equal(result.problem.code,'IDENTITY');
-  assert.deepEqual(opened,['retry']);
-  assert.deepEqual(finished,[['retry',1,'IDENTITY'],['ready',0,'IDENTITY'],['pending',0,'IDENTITY']]);
+test('opening a version without reading a page advances attempts but not versions with pages',async()=>{
+  const {options}=fixture();
+  options.candidates[1].navigation.open=async()=>{throw Error('Formulir belum dapat dibaca');};
+  const progress=[];
+  options.onSettled=(attempted,withPages)=>progress.push([attempted,withPages]);
+  const result=await collectSptQueue(options);
+  assert.deepEqual(progress,[[1,0],[2,1],[3,2]]);
+  assert.deepEqual([result.attempted,result.withPages,result.pages],[3,2,2]);
+});
+
+test('session loss reports actual attempts separately from pending selections',async()=>{
+  for(const code of ['IDENTITY','HOME_ACCOUNT','STOP']){
+    const {options,opened,finished,deferred}=fixture('retry',code),result=await collectSptQueue(options);
+    assert.equal(result.attempted,1);
+    assert.equal(result.pages,1);
+    assert.equal(result.problem.code,code);
+    assert.deepEqual(opened,['retry']);
+    assert.deepEqual(finished,[['retry',1,code]]);
+    assert.deepEqual(deferred,[[['ready','pending'],code]]);
+  }
+});
+
+test('interruption after locating a version leaves it unattempted',async()=>{
+  const {options,opened,finished,deferred}=fixture();
+  const failure=Object.assign(Error('Source interrupted'),{code:'HOME_ACCOUNT'});
+  let moved=false;
+  const find=options.directory.find;
+  options.directory.find=async group=>{
+    moved=true;
+    return find(group);
+  };
+  options.checkpoint=()=>{if(moved)throw failure;};
+  const result=await collectSptQueue(options);
+  assert.equal(result.attempted,0);
+  assert.equal(result.problem,failure);
+  assert.deepEqual(opened,[]);
+  assert.deepEqual(finished,[]);
+  assert.deepEqual(deferred,[[['ready','retry','pending'],'HOME_ACCOUNT']]);
+});
+
+test('unlocated versions are grouped, then the remaining eligible versions are attempted',async()=>{
+  const {options,opened,finished,deferred}=fixture();
+  options.directory.find=async group=>{
+    if(group.length===2)throw Error('Source not found');
+    return group[0];
+  };
+  const result=await collectSptQueue(options);
+  assert.equal(result.attempted,1);
+  assert.deepEqual(opened,['ready']);
+  assert.deepEqual(finished,[['ready',1,null]]);
+  assert.deepEqual(deferred,[[['retry','pending'],null]]);
 });
 
 test('a form that failed to load leaves its checked pages and the remaining versions are attempted',async()=>{
@@ -68,6 +142,58 @@ test('work-tab version search rechecks the same page when its cells settle befor
   const candidate={navigation:{matches:row=>row['Model SPT']==='Pembetulan 1'}};
   assert.equal(await directory.find([candidate],{checkpoint(){},limit:2}),candidate);
   assert.equal(attempts,1);
+});
+
+test('automatic searches use the next numbered page before restarting a large submitted list',async()=>{
+  const url='https://coretax.intranet.pajak.go.id/returnsheets/id-ID/submitted-returnsheets/example';
+  const selector={index:0,indexSource:'sptdaftar',labels:['Versi'],tableId:'spt',title:'SPT Dilaporkan'};
+  const moves=[];
+  let page=63,blockNext=false,blockJump=false;
+  const ext={tabs:{get:async()=>({url})},scripting:{async executeScript({args:[options]}){
+    if(!options)return [{result:[selector]}];
+    if(options.advance){
+      assert.equal(options.priorPosition.pageNumber,page);
+      moves.push(options.advance);
+      if(blockNext&&options.advance===true&&page===63)return [{result:{end:true}}];
+      if(blockJump&&Number.isInteger(options.advance))return [{result:{end:true}}];
+      page=options.advance==='first'?1:Number.isInteger(options.advance)?options.advance:page+1;
+    }
+    const result={indexScope:'Daftar SPT lintas masa',rows:[{Versi:String(page)}],
+      position:{pageNumber:page,atStart:page===1},canFirst:page>1,canAdvance:page<81};
+    return [{result,documentId:'simulasi'}];
+  }}};
+  const directory=await sptDirectory(ext,1,'0000000000000017',{workTab:true});
+  const search=(target,limit=Infinity,savedPage)=>{
+    const candidate={navigation:{savedPage,matches:row=>row.Versi===target}};
+    return directory.find([candidate],{checkpoint(){},limit});
+  };
+  await search('64');
+  assert.deepEqual(moves,[true]);
+  moves.length=0;
+  await search('2');
+  assert.deepEqual(moves,[true,'first',true]);
+  moves.length=0;page=63;
+  await search('2',2);
+  assert.deepEqual(moves,['first',true]);
+  moves.length=0;page=63;blockNext=true;
+  await search('2');
+  assert.deepEqual(moves,[true,'first',true]);
+  moves.length=0;page=63;blockNext=false;
+  await search('68');
+  assert.equal(moves.length,69);
+  moves.length=0;page=63;
+  await search('68',Infinity,68);
+  assert.deepEqual(moves,[68]);
+  moves.length=0;page=63;blockJump=true;
+  await search('66',Infinity,66);
+  assert.deepEqual(moves,[66,true,true,true]);
+  moves.length=0;page=63;blockJump=false;
+  await search('2',2,2);
+  assert.deepEqual(moves,['first',true]);
+  moves.length=0;page=63;
+  await search('65',Infinity,68);
+  assert.equal(moves[0],68);
+  assert.equal(page,65);
 });
 
 test('a changing work-tab appendix accepts only the next verified position and does not click twice',async()=>{

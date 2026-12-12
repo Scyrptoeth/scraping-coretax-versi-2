@@ -47,7 +47,7 @@ try {
   for(const field of await ui.locator('#sources input').all())await field.setChecked(await field.inputValue()==='sptdaftar');
   for(const field of await ui.locator('#forms input').all())await field.check();
   await ui.locator('#consent').check();
-  await ui.getByRole('button',{name:'Mulai tarik',exact:true}).click();
+  await ui.getByRole('button',{name:'Tarik lewat halaman Coretax',exact:true}).click();
   await ui.getByRole('button',{name:'Unduh paket',exact:true}).click();
   const [file]=await Promise.all([ui.waitForEvent('download'),ui.locator('#package-dialog button[value=ok]').click()]);
   const pkg=await readPackage(await readFile(await file.path()));

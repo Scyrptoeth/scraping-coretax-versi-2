@@ -1,4 +1,5 @@
 import {monthlyRates} from './tarif-sanksi.js';
+import {userMessage} from './display-fields.js';
 import {activeRateUpdate,forgetRateUpdate,readRateUpdate,saveRateUpdate,savedRateUpdate,useRateUpdate} from './rate-updates.js';
 import {box,button,card,dataTable,download,el,field,notice} from './ui.js';
 
@@ -9,7 +10,7 @@ export function rateUpdateTools(root,repaint){
   input.type='file';input.accept='.json,application/json';
   const current=activeRateUpdate();
   panel.append(el('p',current?'Tarif aktif untuk sesi ini · '+current.source+' · '+current.date:'Simulasi memakai tarif bawaan.'),
-    el('p','Gunakan berkas JSON pembaruan regulasi versi 1. Pratinjau dan penerapan di sini mencakup tarif bulanan Pasal 13 ayat (2).'),
+    el('p','Pilih berkas pembaruan tarif untuk meninjau perubahan tarif bulanan Pasal 13 ayat (2) sebelum menerapkannya.'),
     field('Buka berkas pembaruan tarif',input),preview);
   function show(raw){
     const {source,date,rates}=readRateUpdate(raw);
@@ -23,15 +24,17 @@ export function rateUpdateTools(root,repaint){
       dataTable(changes,{name:'Perubahan tarif bulanan'}),
       button('Terapkan tarif untuk sesi ini',()=>{
         try{saveRateUpdate(raw);useRateUpdate(raw);repaint();notice('Tarif yang dipilih berlaku di tab ini.');}
-        catch(error){notice(error.message,true);}
+        catch{notice('Tarif belum dapat disimpan. Periksa ruang penyimpanan browser.',true);}
       }));
   }
   input.onchange=async()=>{
     const file=input.files[0];if(!file)return;
-    preview.replaceChildren();
-    try{show(JSON.parse(await file.text()));}
-    catch(error){notice('Berkas tarif belum dapat digunakan. '+error.message,true);}
-    input.value='';
+    input.value='';preview.replaceChildren();
+    let raw;
+    try{raw=JSON.parse(await file.text());}
+    catch{notice('Berkas tarif belum dapat dibaca. Gunakan templat tarif yang tersedia.',true);return;}
+    try{show(raw);}
+    catch(error){notice(userMessage(error,'Berkas tarif belum dapat digunakan.').replace('tautan HTTPS keputusan','tautan aman menuju keputusan'),true);}
   };
   if(saved){try{show(saved);}catch{preview.replaceChildren(el('p','Isi tarif tersimpan perlu diperiksa.'));}}
   const actions=box('toolbar',button('Unduh templat tarif',()=>{
